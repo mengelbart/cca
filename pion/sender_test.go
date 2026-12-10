@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/mengelbart/cca"
+	"github.com/mengelbart/cca/rtpcc"
 	"github.com/pion/rtp"
 )
 
@@ -37,6 +38,11 @@ func (c *fakeController) OnPacketSent(now cca.Time, seq uint64, size int, inFlig
 
 func newFakeController() *fakeController {
 	return &fakeController{cwnd: 1 << 30, pacingBudget: true}
+}
+
+func newTestSender(cc *fakeController, maxQueue int) (*sender, *rtpcc.Sender) {
+	r := rtpcc.NewSender(func(cca.Config) cca.Controller { return cc }, 1200, nil)
+	return newSender(r, maxQueue), r
 }
 
 func packet(ssrc uint32, rtpSeq uint16, extID uint8, payloadLen int) *queuedPacket {
@@ -75,7 +81,7 @@ func mustPoll(t *testing.T, s *sender, now cca.Time) *queuedPacket {
 
 func TestSenderAssignsSequenceNumbers(t *testing.T) {
 	cc := newFakeController()
-	s := newSender(cc, 100)
+	s, r := newTestSender(cc, 100)
 	s.enqueue(packet(1, 100, 5, 1000))
 	s.enqueue(packet(2, 7, 0, 500)) // TWCC not negotiated on this stream
 	s.enqueue(packet(1, 101, 5, 1000))
@@ -102,14 +108,14 @@ func TestSenderAssignsSequenceNumbers(t *testing.T) {
 		if c.now != now || c.seq != uint64(i) || c.size != p.size() {
 			t.Fatalf("packet %d: OnPacketSent(%d, %d, %d), size %d", i, c.now, c.seq, c.size, p.size())
 		}
-		sp := s.sent[uint64(i)]
-		if sp.ssrc != want.ssrc || sp.rtpSeq != want.rtpSeq || sp.size != c.size || sp.sentAt != now {
+		sp, ok := r.Packet(uint64(i))
+		if !ok || sp.SSRC != want.ssrc || sp.RTPSeq != want.rtpSeq || sp.Size != c.size || sp.SentAt != now {
 			t.Fatalf("packet %d: recorded %+v", i, sp)
 		}
 		total += c.size
 	}
-	if s.inFlight != total {
-		t.Fatalf("inFlight = %d, want %d", s.inFlight, total)
+	if r.BytesInFlight() != total {
+		t.Fatalf("BytesInFlight = %d, want %d", r.BytesInFlight(), total)
 	}
 	if p, _, hasWake, _ := s.poll(0); p != nil || hasWake {
 		t.Fatal("empty queue returned a packet or wake time")
@@ -117,36 +123,38 @@ func TestSenderAssignsSequenceNumbers(t *testing.T) {
 }
 
 func TestSenderTransportSequenceWraps(t *testing.T) {
-	s := newSender(newFakeController(), 10)
-	s.nextSeq = 1<<16 - 1
+	s, r := newTestSender(newFakeController(), 10)
+	for range 1<<16 - 1 {
+		r.OnSent(0, 9, 0, 1)
+	}
 	for _, want := range []uint16{1<<16 - 1, 0} {
 		s.enqueue(packet(1, 0, 3, 100))
 		if got := transportSeq(t, mustPoll(t, s, 0).header, 3); got != want {
 			t.Fatalf("transport seq %d, want %d", got, want)
 		}
 	}
-	if _, ok := s.sent[1<<16]; !ok {
+	if _, ok := r.Packet(1 << 16); !ok {
 		t.Fatal("unwrapped sequence number not recorded")
 	}
 }
 
 func TestSenderCongestionWindow(t *testing.T) {
 	cc := newFakeController()
-	s := newSender(cc, 10)
+	s, r := newTestSender(cc, 10)
 	s.enqueue(packet(1, 0, 0, 1000))
 	s.enqueue(packet(1, 1, 0, 1000))
 	p := mustPoll(t, s, 0)
-	cc.cwnd = s.inFlight
+	cc.cwnd = r.BytesInFlight()
 	if p, _, hasWake, _ := s.poll(0); p != nil || hasWake {
 		t.Fatal("sent beyond the congestion window")
 	}
-	if _, ok := s.remove(0); !ok {
+	if _, ok := r.Remove(0); !ok {
 		t.Fatal("remove failed")
 	}
-	if s.inFlight != 0 {
-		t.Fatalf("inFlight = %d after remove", s.inFlight)
+	if r.BytesInFlight() != 0 {
+		t.Fatalf("BytesInFlight = %d after remove", r.BytesInFlight())
 	}
-	if _, ok := s.remove(0); ok {
+	if _, ok := r.Remove(0); ok {
 		t.Fatal("removed twice")
 	}
 	if got := mustPoll(t, s, 0); got == p {
@@ -156,7 +164,7 @@ func TestSenderCongestionWindow(t *testing.T) {
 
 func TestSenderPacing(t *testing.T) {
 	cc := newFakeController()
-	s := newSender(cc, 10)
+	s, _ := newTestSender(cc, 10)
 	s.enqueue(packet(1, 0, 0, 1000))
 
 	now := cca.Time(0)
@@ -176,7 +184,7 @@ func TestSenderPacing(t *testing.T) {
 }
 
 func TestSenderQueueLimit(t *testing.T) {
-	s := newSender(newFakeController(), 2)
+	s, _ := newTestSender(newFakeController(), 2)
 	if !s.enqueue(packet(1, 0, 0, 10)) || !s.enqueue(packet(1, 1, 0, 10)) {
 		t.Fatal("enqueue failed")
 	}
@@ -190,7 +198,7 @@ func TestSenderQueueLimit(t *testing.T) {
 }
 
 func TestSenderDropStream(t *testing.T) {
-	s := newSender(newFakeController(), 10)
+	s, _ := newTestSender(newFakeController(), 10)
 	s.enqueue(packet(1, 0, 0, 10))
 	s.enqueue(packet(2, 0, 0, 10))
 	s.enqueue(packet(1, 1, 0, 10))
