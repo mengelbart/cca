@@ -464,7 +464,6 @@ func (c *Sender) updateDelayRate(now cca.Time) {
 	case rcDecrease:
 		base := c.delayRate
 		if acked > 0 {
-			base = acked
 			// Scale so that the send rate, not the target, ends up at gccBeta * acked.
 			base = pacer.Bandwidth(float64(acked) / c.sendScale(now))
 		}
