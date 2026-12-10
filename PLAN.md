@@ -64,7 +64,7 @@ type Controller interface {
 	CanSend(bytesInFlight int) bool
 	CongestionWindow() int
 	HasPacingBudget(now Time) bool
-	TimeUntilSend() Time // zero: send now
+	TimeUntilSend() (Time, bool) // ok=false: no pacing wait, send now
 	PacingRate() uint64  // bit/s, target rate for the application, 0 if unknown
 	SetMaxDatagramSize(size int)
 
@@ -134,11 +134,11 @@ Replace the qlog types. The quic-go adapter maps them back to qlog.
 - With negative times, never compare against a zero Time for "send now" or unset timestamps. Sims should use negative start times too.
 - GCC keeps its own token bucket (rate budget) on top of the pacer. Copa paces at 2x cwnd/RTTstanding with 2-packet bursts (pacer `maxBurstPackets`).
 
-## Open questions on the interface
+## Interface decisions
 
-- `TimeUntilSend() Time` uses zero for "send now", while `Time` may be negative and zero also means unset. Unambiguous in practice, but conflicts with the "never compare against zero Time" caveat. Alternative: return `(Time, bool)`.
-- `PacingRate() uint64` in bit/s vs. the `pacer` bandwidth type: decide whether the interface exposes the bandwidth type or a raw integer.
-- `OnSpuriousLoss(seq)` carries no size. Fine if neither controller needs it.
+- `TimeUntilSend()` returns `(Time, bool)`, ok=false means no pacing wait. The pacer and GCC's rate bucket use the bool internally, never a zero comparison. Only the quic-go adapter maps `(_, false)` to monotime 0, since quic-go's connection uses `pacingDeadline == 0` as "send immediately".
+- `PacingRate()` stays a raw `uint64` in bit/s (matches quic-go's `ConnectionStats.PacingRate`, the qlog `pacing_rate` field and netsim). The pacer's bandwidth type is internal to `pacer/` and the controllers.
+- `OnSpuriousLoss(seq)` carries no size. Copa's is a no-op, GCC only decrements its loss counter for the loss-rate window. Neither undoes a reduction.
 
 ## Workflow
 
