@@ -89,6 +89,19 @@ type Event interface {
 	Name() string
 }
 
+// Field is a key/value pair of an event. Value is one of float64, int64,
+// string, bool or time.Duration.
+type Field struct {
+	Key   string
+	Value any
+}
+
+// FieldsEvent is an event that exposes its payload as generic fields.
+type FieldsEvent interface {
+	Event
+	Fields() []Field
+}
+
 // StateUpdated is emitted when the controller changes its state.
 type StateUpdated struct {
 	Old, New string
@@ -108,6 +121,16 @@ type CopaUpdated struct {
 
 func (CopaUpdated) Name() string { return "copa:updated" }
 
+func (e CopaUpdated) Fields() []Field {
+	return []Field{
+		{"rtt_standing", e.RTTStanding},
+		{"rtt_min", e.RTTMin},
+		{"velocity", e.Velocity},
+		{"direction", e.Direction},
+		{"inv_delta", e.InvDelta},
+	}
+}
+
 // GCCDelayDetectorUpdated is emitted by GCC when the delay detector ran.
 type GCCDelayDetectorUpdated struct {
 	ModifiedTrend float64 // ms
@@ -118,3 +141,16 @@ type GCCDelayDetectorUpdated struct {
 }
 
 func (GCCDelayDetectorUpdated) Name() string { return "gcc:delay_detector_updated" }
+
+// Fields omits the capacity fields if CapacityKbps is negative.
+func (e GCCDelayDetectorUpdated) Fields() []Field {
+	f := []Field{
+		{"modified_trend", e.ModifiedTrend},
+		{"threshold", e.Threshold},
+		{"usage", e.Usage},
+	}
+	if e.CapacityKbps >= 0 {
+		f = append(f, Field{"capacity_kbps", e.CapacityKbps}, Field{"capacity_std_kbps", e.CapacityStd})
+	}
+	return f
+}
