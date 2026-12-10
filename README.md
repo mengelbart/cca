@@ -15,7 +15,7 @@ copa/           Copa
 gcc/            GCC (sender-side RTT variant), including the trendline
 registry/       creates controllers by name
 internal/sim/   transport-free simulator for the copa and gcc tests, with Reno as cross traffic
-pion/           pion interceptor, separate go.mod (planned)
+pion/           pion interceptor, separate go.mod (in progress: send path only)
 ```
 
 The quic-go adapter lives in the quic-go fork (`github.com/mengelbart/quic-go`, `internal/congestion`), since quic-go's internal packages can't be imported from outside. cca never imports quic-go.
