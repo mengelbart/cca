@@ -11,6 +11,7 @@ The core module depends on the standard library only.
 cca.go          Controller interface, Time, RTTStats, Tracer, events
 rtt/            RFC 9002 RTT estimator
 pacer/          token bucket pacer and bandwidth type
+rtpcc/          RTP sender bookkeeping and send gating, independent of the RTP stack
 copa/           Copa
 gcc/            GCC (sender-side RTT variant), including the trendline
 registry/       creates controllers by name

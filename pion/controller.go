@@ -22,6 +22,7 @@ import (
 
 	"github.com/mengelbart/cca"
 	"github.com/mengelbart/cca/registry"
+	"github.com/mengelbart/cca/rtpcc"
 	"github.com/mengelbart/cca/rtt"
 	"github.com/pion/interceptor"
 )
@@ -41,7 +42,7 @@ var (
 )
 
 // NewControllerFunc creates a controller.
-type NewControllerFunc func(cca.Config) cca.Controller
+type NewControllerFunc = rtpcc.NewControllerFunc
 
 // FromRegistry returns a NewControllerFunc for a controller in the registry.
 func FromRegistry(name string) (NewControllerFunc, error) {
@@ -82,7 +83,6 @@ type Controller struct {
 	epoch    time.Time
 	maxQueue int
 	log      *slog.Logger
-	rtt      *rtt.Estimator
 
 	mu     sync.Mutex
 	sender *sender
@@ -95,7 +95,7 @@ type Controller struct {
 }
 
 // New returns a Controller running the controller created by newController.
-// cfg.RTT is replaced by the Controller's RTT estimator. A zero
+// cfg.RTT is replaced by an RTT estimator owned by the Controller. A zero
 // cfg.MaxDatagramSize defaults to 1200.
 func New(newController NewControllerFunc, cfg cca.Config, opts ...Option) (*Controller, error) {
 	if newController == nil {
@@ -105,7 +105,6 @@ func New(newController NewControllerFunc, cfg cca.Config, opts ...Option) (*Cont
 		epoch:    time.Now(),
 		maxQueue: defaultMaxQueuePackets,
 		log:      slog.Default(),
-		rtt:      rtt.NewEstimator(),
 		wake:     make(chan struct{}, 1),
 		closed:   make(chan struct{}),
 		done:     make(chan struct{}),
@@ -118,8 +117,7 @@ func New(newController NewControllerFunc, cfg cca.Config, opts ...Option) (*Cont
 	if cfg.MaxDatagramSize == 0 {
 		cfg.MaxDatagramSize = defaultMaxDatagramSize
 	}
-	cfg.RTT = c.rtt
-	c.sender = newSender(newController(cfg), c.maxQueue)
+	c.sender = newSender(rtpcc.NewSender(newController, cfg.MaxDatagramSize, cfg.Tracer), c.maxQueue)
 	return c, nil
 }
 
