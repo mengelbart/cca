@@ -1,6 +1,6 @@
 # cca: design and plan
 
-Status: draft, not implemented. Received from the quic-go session ("Standalone congestion control library") on 2026-12-10.
+Status: step 1 done. Received from the quic-go session ("Standalone congestion control library") on 2026-12-10.
 
 ## Context
 
@@ -31,7 +31,8 @@ github.com/mengelbart/cca          core module, stdlib only
   pacer/                           token-bucket pacer and bandwidth type (port of pacer.go, bandwidth.go)
   copa/                            Copa v6
   gcc/                             GCC v11 (sender-side RTT variant), including the trendline
-  internal/sim/                    transport-free simulator from *_sim_test.go, shared by copa and gcc tests
+  internal/sim/                    transport-free simulator from *_sim_test.go, shared by copa and gcc tests,
+                                   plus a port of quic-go's Reno as cross traffic
 github.com/mengelbart/cca/pion     separate go.mod, pion interceptor (step 3)
 ```
 
@@ -82,11 +83,11 @@ type Config struct {
 	Tracer          Tracer // may be nil
 }
 
-type Tracer interface{ Event(now Time, e Event) }
+type Tracer interface{ Event(e Event) } // the tracer timestamps events itself
 type Event interface{ Name() string }
 ```
 
-Constructors: `copa.New(cca.Config)`, `gcc.New(cca.Config)`.
+Constructors: `copa.New(cca.Config) *copa.Sender`, `gcc.New(cca.Config) *gcc.Sender`.
 
 ## Mapping from quic-go's SendAlgorithm
 
@@ -115,9 +116,9 @@ Replace the qlog types. The quic-go adapter maps them back to qlog.
 
 ## Steps
 
-1. **Core extraction** (this repo): `cca.go`, `rtt`, `pacer`, `copa`, `gcc` and the sims. Ported sim tests must pass with the same thresholds. Keep the algorithm code as close to a mechanical port as possible.
-2. **quic-go adapter** (quic-go session): thin adapter in `internal/congestion` that wraps `cca.Controller` as `SendAlgorithm` and maps Tracer to qlog. Validate with netsim against the Copa v6 and GCC v11 numbers.
-3. **pion interceptor** in `cca/pion`, see below.
+1. [x] **Core extraction** (this repo): `cca.go`, `rtt`, `pacer`, `copa`, `gcc` and the sims. Ported sim tests must pass with the same thresholds. Keep the algorithm code as close to a mechanical port as possible.
+2. [ ] **quic-go adapter** (quic-go session): thin adapter in `internal/congestion` that wraps `cca.Controller` as `SendAlgorithm` and maps Tracer to qlog. Validate with netsim against the Copa v6 and GCC v11 numbers.
+3. [ ] **pion interceptor** in `cca/pion`, see below.
 
 ### Pion adapter (step 3)
 

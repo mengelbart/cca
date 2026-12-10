@@ -1,0 +1,120 @@
+// Package cca defines the interface between congestion controllers and the
+// transports driving them (QUIC, RTP over UDP).
+package cca
+
+import "time"
+
+// DefaultInitialRTT is the RTT assumed before the first sample.
+const DefaultInitialRTT = 100 * time.Millisecond
+
+// Time is a monotonic timestamp in nanoseconds with an arbitrary epoch.
+// It may be negative. Controllers track unset timestamps explicitly.
+type Time int64
+
+// Add returns t+d.
+func (t Time) Add(d time.Duration) Time { return t + Time(d) }
+
+// Sub returns t-u.
+func (t Time) Sub(u Time) time.Duration { return time.Duration(t - u) }
+
+// Before reports whether t is before u.
+func (t Time) Before(u Time) bool { return t < u }
+
+// After reports whether t is after u.
+func (t Time) After(u Time) bool { return t > u }
+
+// IsZero reports whether t is the zero value.
+func (t Time) IsZero() bool { return t == 0 }
+
+// RTTStats is maintained by the transport and updated before OnRTTSample.
+type RTTStats interface {
+	SmoothedRTT() time.Duration
+	MinRTT() time.Duration
+}
+
+// AckedPacket describes a packet newly acknowledged by the receiver.
+type AckedPacket struct {
+	Seq     uint64
+	Size    int
+	SentAt  Time
+	Arrival Time // receiver clock, zero if unknown
+}
+
+// Controller is a congestion controller.
+//
+// For each feedback report (ACK frame or RTCP report), the transport calls
+// OnRTTSample, OnECNCE, OnPacketLost, OnSpuriousLoss and OnPacketAcked, in this order.
+// Sequence numbers must increase in send order.
+type Controller interface {
+	// OnPacketSent is called for every sent packet. inFlight is false for packets
+	// that don't count towards bytes in flight.
+	OnPacketSent(now Time, seq uint64, size int, inFlight bool)
+	// CanSend reports whether the congestion window allows sending.
+	CanSend(bytesInFlight int) bool
+	CongestionWindow() int
+	// HasPacingBudget reports whether the pacer allows sending a full-size packet now.
+	HasPacingBudget(now Time) bool
+	// TimeUntilSend returns when the next packet may be sent. ok is false if
+	// there is no pacing delay.
+	TimeUntilSend() (t Time, ok bool)
+	// PacingRate returns the target rate for the application in bit/s, or 0 if unknown.
+	PacingRate() uint64
+	SetMaxDatagramSize(size int)
+
+	// OnRTTSample is called at most once per feedback report, for the largest
+	// newly acknowledged packet. RTTStats is already updated.
+	OnRTTSample(sentAt, now Time, rtt time.Duration)
+	// OnECNCE is called when a feedback report increases the ECN-CE count.
+	OnECNCE(largestAcked uint64)
+	OnPacketLost(seq uint64, size int)
+	// OnSpuriousLoss is called when a packet declared lost is acknowledged.
+	OnSpuriousLoss(seq uint64)
+	OnPacketAcked(p AckedPacket, priorInFlight int)
+}
+
+// Config configures a controller.
+type Config struct {
+	RTT             RTTStats
+	MaxDatagramSize int
+	Tracer          Tracer // may be nil
+}
+
+// Tracer receives controller events. It timestamps them itself.
+type Tracer interface {
+	Event(e Event)
+}
+
+// Event is a controller event.
+type Event interface {
+	Name() string
+}
+
+// StateUpdated is emitted when the controller changes its state.
+type StateUpdated struct {
+	Old, New string
+	Trigger  string
+}
+
+func (StateUpdated) Name() string { return "congestion_state_updated" }
+
+// CopaUpdated is emitted by Copa once per RTT.
+type CopaUpdated struct {
+	RTTStanding time.Duration
+	RTTMin      time.Duration
+	Velocity    float64
+	Direction   string
+	InvDelta    float64
+}
+
+func (CopaUpdated) Name() string { return "copa:updated" }
+
+// GCCDelayDetectorUpdated is emitted by GCC when the delay detector ran.
+type GCCDelayDetectorUpdated struct {
+	ModifiedTrend float64 // ms
+	Threshold     float64 // ms
+	Usage         string
+	CapacityKbps  float64 // link capacity estimate, negative if unknown
+	CapacityStd   float64 // kbit/s
+}
+
+func (GCCDelayDetectorUpdated) Name() string { return "gcc:delay_detector_updated" }
