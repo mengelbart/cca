@@ -1,3 +1,6 @@
+// Package gcc implements a sender-side variant of Google Congestion Control
+// that uses RTT samples instead of one-way delay. It keeps its own rate token
+// bucket on top of the pacer.
 package gcc
 
 import (
