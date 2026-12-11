@@ -99,6 +99,44 @@ func testSimStep(t *testing.T, bdps int) {
 	less(t, p95[1], 100.0)
 }
 
+func TestSimBaseRTTStep(t *testing.T) {
+	for _, bdps := range []int{1, 10} {
+		t.Run(fmt.Sprintf("%d BDP", bdps), func(t *testing.T) { testSimBaseRTTStep(t, bdps) })
+	}
+}
+
+// testSimBaseRTTStep raises the one way delay from 20 to 70 ms at about 5 s
+// and reports per phase averages.
+func testSimBaseRTTStep(t *testing.T, bdps int) {
+	const runs = 8
+	var util, p95 [4]float64
+	for i := range runs {
+		step := 5*time.Second + time.Duration(i)*170*time.Millisecond
+		link := &sim.Link{
+			Rate:   func(time.Duration) uint64 { return 1_250_000 },
+			Buffer: bdps * 6250,
+			OWDAt: func(t time.Duration) time.Duration {
+				if t >= step {
+					return 70 * time.Millisecond
+				}
+				return 20 * time.Millisecond
+			},
+		}
+		gcc := sim.NewFlow(newGCC, true)
+		traceGCC(t, gcc)
+		res := sim.Run(link, []*sim.Flow{gcc}, []time.Duration{2 * time.Second, step, step + 5*time.Second, step + 10*time.Second, step + 15*time.Second})
+		for j := range 4 {
+			util[j] += res.Rate[0][j] / 1.25 / runs
+			p95[j] += res.P95[0][j] / runs
+		}
+	}
+	t.Logf("%2d BDP base RTT step, phases 2-step | +0-5 | +5-10 | +10-15 s", bdps)
+	t.Logf("  util %.2f | %.2f | %.2f | %.2f", util[0], util[1], util[2], util[3])
+	t.Logf("  p95  %.0f | %.0f | %.0f | %.0f ms", p95[0], p95[1], p95[2], p95[3])
+	greater(t, util[0], 0.85)
+	greater(t, util[3], 0.85)
+}
+
 // traceGCC logs the sender state every 100 ms if GCC_TRACE is set.
 func traceGCC(t *testing.T, f *sim.Flow) {
 	if os.Getenv("GCC_TRACE") == "" {
