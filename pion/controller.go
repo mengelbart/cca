@@ -184,6 +184,17 @@ func (c *Controller) onRTCP(pkts []rtcp.Packet) {
 	}
 }
 
+// onLossTimeout declares packets lost whose loss time passed and updates the
+// target rate if it did. The caller must hold c.mu.
+func (c *Controller) onLossTimeout(now cca.Time) (rate uint64, changed bool) {
+	t, ok := c.sender.cc.LossTime()
+	if !ok || t.After(now) {
+		return 0, false
+	}
+	c.sender.cc.OnTimeout(now)
+	return c.updateTargetRate()
+}
+
 func (c *Controller) close() {
 	c.closeOnce.Do(func() { close(c.closed) })
 	<-c.done
@@ -197,8 +208,15 @@ func (c *Controller) loop() {
 	for {
 		c.mu.Lock()
 		now := c.now()
+		rate, rateChanged := c.onLossTimeout(now)
 		p, wake, hasWake, err := c.sender.poll(now)
+		if t, ok := c.sender.cc.LossTime(); ok && (!hasWake || t.Before(wake)) {
+			wake, hasWake = t, true
+		}
 		c.mu.Unlock()
+		if rateChanged {
+			c.notifyRate(rate)
+		}
 		if err != nil {
 			c.log.Warn("cca: dropping RTP packet", "err", err)
 			continue
