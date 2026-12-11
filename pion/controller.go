@@ -157,7 +157,6 @@ func (c *Controller) notify() {
 // onRTCP passes the congestion control feedback in pkts to the sender.
 func (c *Controller) onRTCP(pkts []rtcp.Packet) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	now := c.now()
 	fed := false
 	for _, p := range pkts {
@@ -171,8 +170,15 @@ func (c *Controller) onRTCP(pkts []rtcp.Packet) {
 			fed = true
 		}
 	}
-	if fed {
-		c.notify()
+	if !fed {
+		c.mu.Unlock()
+		return
+	}
+	rate, changed := c.updateTargetRate()
+	c.notify()
+	c.mu.Unlock()
+	if changed {
+		c.notifyRate(rate)
 	}
 }
 

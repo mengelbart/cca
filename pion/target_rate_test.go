@@ -51,10 +51,14 @@ func TestTargetRate(t *testing.T) {
 	if raw == 0 {
 		t.Fatal("controller has no initial rate")
 	}
-	c.mu.Lock()
-	c.updateTargetRate()
-	c.updateTargetRate()
-	c.mu.Unlock()
+	for range 2 {
+		c.mu.Lock()
+		rate, changed := c.updateTargetRate()
+		c.mu.Unlock()
+		if changed {
+			c.notifyRate(rate)
+		}
+	}
 	if c.TargetRate() != raw {
 		t.Fatalf("TargetRate %d, want %d", c.TargetRate(), raw)
 	}

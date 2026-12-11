@@ -92,7 +92,15 @@ func TestInterceptorFeedback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := New(newCC, cca.Config{})
+	var c *Controller
+	rates := make(chan uint64, 1)
+	onRate := func(r uint64) {
+		// The callback may call back into the Controller.
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		rates <- r
+	}
+	c, err = New(newCC, cca.Config{}, WithTargetRateCallback(onRate))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +171,14 @@ func TestInterceptorFeedback(t *testing.T) {
 	}
 	if got := inFlight(); got != 0 {
 		t.Fatalf("bytes in flight %d, want 0", got)
+	}
+	select {
+	case r := <-rates:
+		if r == 0 || r != c.TargetRate() {
+			t.Fatalf("callback rate %d, TargetRate %d", r, c.TargetRate())
+		}
+	default:
+		t.Fatal("no target rate callback")
 	}
 	if err := i.Close(); err != nil {
 		t.Fatal(err)
