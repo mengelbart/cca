@@ -1,0 +1,70 @@
+package pion
+
+import "fmt"
+
+// defaultRateSmoothing is the default weight of a new rate sample.
+const defaultRateSmoothing = 0.2
+
+// rateSmoother is an exponentially weighted moving average of a rate.
+type rateSmoother struct {
+	alpha float64
+	value float64
+	init  bool
+}
+
+// update adds a sample and returns the smoothed rate. A zero sample means the
+// rate is unknown and leaves the average unchanged.
+func (s *rateSmoother) update(sample uint64) uint64 {
+	if sample == 0 {
+		return uint64(s.value)
+	}
+	if !s.init {
+		s.value, s.init = float64(sample), true
+	} else {
+		s.value = s.alpha*float64(sample) + (1-s.alpha)*s.value
+	}
+	return uint64(s.value)
+}
+
+// WithRateSmoothing sets the EWMA weight alpha in (0, 1] of a new target rate
+// sample. The default is 0.2.
+func WithRateSmoothing(alpha float64) Option {
+	return func(c *Controller) error {
+		if !(alpha > 0 && alpha <= 1) {
+			return fmt.Errorf("invalid rate smoothing factor %v", alpha)
+		}
+		c.rate.alpha = alpha
+		return nil
+	}
+}
+
+// WithTargetRateCallback sets a function called with the new target rate in
+// bit/s whenever it changes. It runs on the goroutine that updated the rate
+// and must not block.
+func WithTargetRateCallback(f func(rate uint64)) Option {
+	return func(c *Controller) error {
+		c.onRate = f
+		return nil
+	}
+}
+
+// TargetRate returns the smoothed target rate for the encoder in bit/s, or 0
+// if unknown.
+func (c *Controller) TargetRate() uint64 {
+	c.rateMu.Lock()
+	defer c.rateMu.Unlock()
+	return c.lastRate
+}
+
+// updateTargetRate samples the controller's pacing rate, smooths it and
+// notifies the callback if the result changed. The caller must hold c.mu.
+func (c *Controller) updateTargetRate() {
+	smoothed := c.rate.update(c.sender.cc.PacingRate())
+	c.rateMu.Lock()
+	changed := smoothed != c.lastRate
+	c.lastRate = smoothed
+	c.rateMu.Unlock()
+	if changed && c.onRate != nil {
+		c.onRate(smoothed)
+	}
+}
