@@ -307,12 +307,18 @@ func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
 	if c.trendline.OnSample(sendTime, ackTime, rtt) {
 		c.updateDelayRate(ackTime)
 		if c.tracer != nil {
+			queueDelay, ok := c.queueDelay()
+			if !ok {
+				queueDelay = -1
+			}
 			c.tracer.Event(cca.GCCDelayDetectorUpdated{
 				ModifiedTrend: c.trendline.modifiedTrend,
 				Threshold:     c.trendline.threshold,
 				Usage:         c.trendline.Usage().String(),
 				CapacityKbps:  c.capacityAvg,
 				CapacityStd:   c.capacityStdOrZero(),
+				BaseRTT:       c.baseRTT(),
+				QueueDelay:    queueDelay,
 			})
 		}
 	}

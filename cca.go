@@ -136,18 +136,25 @@ type GCCDelayDetectorUpdated struct {
 	ModifiedTrend float64 // ms
 	Threshold     float64 // ms
 	Usage         string
-	CapacityKbps  float64 // link capacity estimate, negative if unknown
-	CapacityStd   float64 // kbit/s
+	CapacityKbps  float64       // link capacity estimate, negative if unknown
+	CapacityStd   float64       // kbit/s
+	BaseRTT       time.Duration // windowed minimum RTT
+	QueueDelay    time.Duration // queueing delay estimate, negative if unknown
 }
 
 func (GCCDelayDetectorUpdated) Name() string { return "gcc:delay_detector_updated" }
 
-// Fields omits the capacity fields if CapacityKbps is negative.
+// Fields omits the capacity fields if CapacityKbps is negative and the queue
+// delay if QueueDelay is negative.
 func (e GCCDelayDetectorUpdated) Fields() []Field {
 	f := []Field{
 		{"modified_trend", e.ModifiedTrend},
 		{"threshold", e.Threshold},
 		{"usage", e.Usage},
+		{"base_rtt", e.BaseRTT},
+	}
+	if e.QueueDelay >= 0 {
+		f = append(f, Field{"queue_delay", e.QueueDelay})
 	}
 	if e.CapacityKbps >= 0 {
 		f = append(f, Field{"capacity_kbps", e.CapacityKbps}, Field{"capacity_std_kbps", e.CapacityStd})
