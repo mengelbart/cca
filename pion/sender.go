@@ -1,10 +1,10 @@
 package pion
 
 import (
-	"encoding/binary"
 	"slices"
 
 	"github.com/mengelbart/cca"
+	"github.com/mengelbart/cca/pion/rtcpfb"
 	"github.com/mengelbart/cca/rtpcc"
 	"github.com/pion/interceptor"
 	"github.com/pion/rtp"
@@ -63,16 +63,16 @@ func (s *sender) poll(now cca.Time) (p *queuedPacket, wake cca.Time, hasWake boo
 	s.queue = s.queue[1:]
 
 	// The extension is set before OnSent so that size() includes it.
-	var twcc []byte
 	if p.twccExtID != 0 {
-		twcc = make([]byte, 2)
-		if err := p.header.SetExtension(p.twccExtID, twcc); err != nil {
+		if err := rtcpfb.SetTransportSeq(p.header, p.twccExtID, 0); err != nil {
 			return nil, 0, false, err
 		}
 	}
 	seq := s.cc.OnSent(now, p.ssrc, p.header.SequenceNumber, p.size())
-	if twcc != nil {
-		binary.BigEndian.PutUint16(twcc, uint16(seq)) //nolint:gosec // the wire format is 16 bit
+	if p.twccExtID != 0 {
+		if err := rtcpfb.SetTransportSeq(p.header, p.twccExtID, uint16(seq)); err != nil { //nolint:gosec // the wire format is 16 bit
+			return nil, 0, false, err
+		}
 	}
 	return p, 0, false, nil
 }

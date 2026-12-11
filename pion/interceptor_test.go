@@ -8,6 +8,7 @@ import (
 
 	"github.com/mengelbart/cca"
 	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 )
 
@@ -83,5 +84,87 @@ func TestInterceptorSendsInOrder(t *testing.T) {
 				t.Fatalf("write after close: %v", err)
 			}
 		})
+	}
+}
+
+func TestInterceptorFeedback(t *testing.T) {
+	newCC, err := FromRegistry("copa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(newCC, cca.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, err := c.NewInterceptor("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 3
+	w := &recordingWriter{got: make(chan struct{}, n)}
+	info := &interceptor.StreamInfo{
+		SSRC:                1,
+		RTPHeaderExtensions: []interceptor.RTPHeaderExtension{{URI: TransportCCURI, ID: 4}},
+	}
+	writer := i.BindLocalStream(info, w)
+	for seq := range uint16(n) {
+		if _, err := writer.Write(&rtp.Header{Version: 2, SSRC: 1, SequenceNumber: seq}, make([]byte, 1000), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range n {
+		select {
+		case <-w.got:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timeout")
+		}
+	}
+
+	report := &rtcp.TransportLayerCC{
+		SenderSSRC:         2,
+		MediaSSRC:          1,
+		BaseSequenceNumber: 0,
+		PacketStatusCount:  n,
+		ReferenceTime:      1,
+		PacketChunks: []rtcp.PacketStatusChunk{&rtcp.RunLengthChunk{
+			Type:               rtcp.TypeTCCRunLengthChunk,
+			PacketStatusSymbol: rtcp.TypeTCCPacketReceivedSmallDelta,
+			RunLength:          n,
+		}},
+		RecvDeltas: []*rtcp.RecvDelta{
+			{Type: rtcp.TypeTCCPacketReceivedSmallDelta, Delta: 250},
+			{Type: rtcp.TypeTCCPacketReceivedSmallDelta, Delta: 250},
+			{Type: rtcp.TypeTCCPacketReceivedSmallDelta, Delta: 250},
+		},
+	}
+	report.Header = rtcp.Header{
+		Padding: true,
+		Count:   rtcp.FormatTCC,
+		Type:    rtcp.TypeTransportSpecificFeedback,
+		Length:  uint16(report.MarshalSize()/4 - 1),
+	}
+	raw, err := report.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inFlight := func() int {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.sender.cc.BytesInFlight()
+	}
+	if inFlight() == 0 {
+		t.Fatal("no bytes in flight")
+	}
+	reader := i.BindRTCPReader(interceptor.RTCPReaderFunc(func(b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
+		return copy(b, raw), a, nil
+	}))
+	if _, _, err := reader.Read(make([]byte, 1500), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := inFlight(); got != 0 {
+		t.Fatalf("bytes in flight %d, want 0", got)
+	}
+	if err := i.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

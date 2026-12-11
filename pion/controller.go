@@ -21,14 +21,16 @@ import (
 	"time"
 
 	"github.com/mengelbart/cca"
+	"github.com/mengelbart/cca/pion/rtcpfb"
 	"github.com/mengelbart/cca/registry"
 	"github.com/mengelbart/cca/rtpcc"
 	"github.com/mengelbart/cca/rtt"
 	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
 )
 
 // TransportCCURI is the URI of the transport-wide sequence number header extension.
-const TransportCCURI = "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
+const TransportCCURI = rtcpfb.TransportCCURI
 
 const (
 	defaultMaxDatagramSize = 1200
@@ -87,6 +89,7 @@ type Controller struct {
 	mu     sync.Mutex
 	sender *sender
 	bound  bool
+	fbconv rtcpfb.Converter
 
 	wake      chan struct{}
 	closeOnce sync.Once
@@ -142,6 +145,28 @@ func (c *Controller) notify() {
 	select {
 	case c.wake <- struct{}{}:
 	default:
+	}
+}
+
+// onRTCP passes the congestion control feedback in pkts to the sender.
+func (c *Controller) onRTCP(pkts []rtcp.Packet) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	fed := false
+	for _, p := range pkts {
+		fb, ok, err := c.fbconv.Packet(p)
+		if err != nil {
+			c.log.Warn("cca: converting RTCP feedback", "err", err)
+			continue
+		}
+		if ok {
+			c.sender.cc.OnFeedback(now, fb)
+			fed = true
+		}
+	}
+	if fed {
+		c.notify()
 	}
 }
 

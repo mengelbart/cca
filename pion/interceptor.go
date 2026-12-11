@@ -4,6 +4,7 @@ import (
 	"maps"
 
 	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 )
 
@@ -47,6 +48,23 @@ func (i *ccInterceptor) BindLocalStream(info *interceptor.StreamInfo, writer int
 		}
 		c.notify()
 		return header.MarshalSize() + len(payload) + int(header.PaddingSize), nil
+	})
+}
+
+// BindRTCPReader converts the TWCC and CCFB reports in incoming RTCP packets
+// and passes them to the controller.
+func (i *ccInterceptor) BindRTCPReader(reader interceptor.RTCPReader) interceptor.RTCPReader {
+	return interceptor.RTCPReaderFunc(func(b []byte, a interceptor.Attributes) (int, interceptor.Attributes, error) {
+		n, a, err := reader.Read(b, a)
+		if err != nil {
+			return n, a, err
+		}
+		pkts, err := rtcp.Unmarshal(b[:n])
+		if err != nil {
+			return n, a, nil //nolint:nilerr // other readers report malformed packets
+		}
+		i.c.onRTCP(pkts)
+		return n, a, nil
 	})
 }
 
