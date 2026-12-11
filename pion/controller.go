@@ -127,6 +127,8 @@ func New(newController NewControllerFunc, cfg cca.Config, opts ...Option) (*Cont
 		cfg.MaxDatagramSize = defaultMaxDatagramSize
 	}
 	c.sender = newSender(rtpcc.NewSender(newController, cfg.MaxDatagramSize, cfg.Tracer), c.maxQueue)
+	// The controller's initial rate is the encoder's start rate, without a callback.
+	c.updateTargetRate()
 	return c, nil
 }
 
