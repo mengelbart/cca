@@ -1,6 +1,7 @@
 package pion
 
 import (
+	"encoding/binary"
 	"slices"
 
 	"github.com/mengelbart/cca"
@@ -70,9 +71,8 @@ func (s *sender) poll(now cca.Time) (p *queuedPacket, wake cca.Time, hasWake boo
 	}
 	seq := s.cc.OnSent(now, p.ssrc, p.header.SequenceNumber, p.size())
 	if p.twccExtID != 0 {
-		if err := rtcpfb.SetTransportSeq(p.header, p.twccExtID, uint16(seq)); err != nil { //nolint:gosec // the wire format is 16 bit
-			return nil, 0, false, err
-		}
+		// GetExtension returns the header's own bytes.
+		binary.BigEndian.PutUint16(p.header.GetExtension(p.twccExtID), uint16(seq)) //nolint:gosec // the wire format is 16 bit
 	}
 	return p, 0, false, nil
 }
