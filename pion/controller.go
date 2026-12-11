@@ -90,6 +90,11 @@ type Controller struct {
 	sender *sender
 	bound  bool
 	fbconv rtcpfb.Converter
+	rate   rateSmoother
+	onRate func(rate uint64)
+
+	rateMu   sync.Mutex
+	lastRate uint64
 
 	wake      chan struct{}
 	closeOnce sync.Once
@@ -108,6 +113,7 @@ func New(newController NewControllerFunc, cfg cca.Config, opts ...Option) (*Cont
 		epoch:    time.Now(),
 		maxQueue: defaultMaxQueuePackets,
 		log:      slog.Default(),
+		rate:     rateSmoother{alpha: defaultRateSmoothing},
 		wake:     make(chan struct{}, 1),
 		closed:   make(chan struct{}),
 		done:     make(chan struct{}),
