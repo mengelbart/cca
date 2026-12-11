@@ -39,8 +39,8 @@ func WithRateSmoothing(alpha float64) Option {
 }
 
 // WithTargetRateCallback sets a function called with the new target rate in
-// bit/s whenever it changes. It runs on the goroutine that reads RTCP, without
-// the Controller's locks held, and must not block.
+// bit/s whenever it changes after New. It runs on the goroutine that reads
+// RTCP, without the Controller's locks held, and must not block.
 func WithTargetRateCallback(f func(rate uint64)) Option {
 	return func(c *Controller) error {
 		c.onRate = f
@@ -49,7 +49,7 @@ func WithTargetRateCallback(f func(rate uint64)) Option {
 }
 
 // TargetRate returns the smoothed target rate for the encoder in bit/s, or 0
-// if unknown.
+// if unknown. Before the first feedback, it is the controller's initial rate.
 func (c *Controller) TargetRate() uint64 {
 	c.rateMu.Lock()
 	defer c.rateMu.Unlock()

@@ -44,12 +44,12 @@ func TestTargetRate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.TargetRate() != 0 {
-		t.Fatalf("initial rate %d", c.TargetRate())
-	}
 	raw := c.sender.cc.PacingRate()
 	if raw == 0 {
 		t.Fatal("controller has no initial rate")
+	}
+	if c.TargetRate() != raw {
+		t.Fatalf("initial TargetRate %d, want %d", c.TargetRate(), raw)
 	}
 	for range 2 {
 		c.mu.Lock()
@@ -62,7 +62,7 @@ func TestTargetRate(t *testing.T) {
 	if c.TargetRate() != raw {
 		t.Fatalf("TargetRate %d, want %d", c.TargetRate(), raw)
 	}
-	if len(calls) != 1 || calls[0] != raw {
-		t.Fatalf("callback calls %v, want one call with %d", calls, raw)
+	if len(calls) != 0 {
+		t.Fatalf("callback calls %v for an unchanged rate", calls)
 	}
 }
