@@ -29,6 +29,9 @@ type fakeController struct {
 	priors       []int
 	rttSamples   []rttSample
 	ceLargest    []uint64
+	lost         []uint64
+	lostSizes    []int
+	spurious     []uint64
 }
 
 type rttSample struct {
@@ -44,6 +47,17 @@ func (c *fakeController) OnRTTSample(sentAt, now cca.Time, rtt time.Duration) {
 func (c *fakeController) OnECNCE(largest uint64) {
 	c.calls = append(c.calls, "ce")
 	c.ceLargest = append(c.ceLargest, largest)
+}
+
+func (c *fakeController) OnPacketLost(seq uint64, size int) {
+	c.calls = append(c.calls, "lost")
+	c.lost = append(c.lost, seq)
+	c.lostSizes = append(c.lostSizes, size)
+}
+
+func (c *fakeController) OnSpuriousLoss(seq uint64) {
+	c.calls = append(c.calls, "spurious")
+	c.spurious = append(c.spurious, seq)
 }
 
 func (c *fakeController) OnPacketAcked(p cca.AckedPacket, prior int) {

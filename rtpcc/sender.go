@@ -45,16 +45,33 @@ type Sender struct {
 
 	largestAcked    uint64
 	hasLargestAcked bool
+
+	lost     map[uint64]SentPacket // declared lost, kept to detect spurious loss
+	lostAt   map[uint64]cca.Time   // declaration time of each entry in lost
+	lostQ    []uint64              // lost sequence numbers in declaration order
+	lossTime cca.Time
+	hasLoss  bool
 }
+
+const (
+	// packetThreshold is the reordering threshold in packets.
+	packetThreshold = 3
+	// lostRetention is how many RTTs declared-lost packets are kept.
+	lostRetention = 3
+	// maxLost bounds the number of declared-lost packets kept.
+	maxLost = 4096
+)
 
 // NewSender returns a Sender running the controller created by
 // newController. The controller's RTT statistics come from an estimator owned
 // by the Sender.
 func NewSender(newController NewControllerFunc, maxDatagramSize int, tracer cca.Tracer) *Sender {
 	s := &Sender{
-		rtt:   rtt.NewEstimator(),
-		sent:  make(map[uint64]SentPacket),
-		byRTP: make(map[rtpKey]uint64),
+		rtt:    rtt.NewEstimator(),
+		sent:   make(map[uint64]SentPacket),
+		byRTP:  make(map[rtpKey]uint64),
+		lost:   make(map[uint64]SentPacket),
+		lostAt: make(map[uint64]cca.Time),
 	}
 	s.cc = newController(cca.Config{RTT: s.rtt, MaxDatagramSize: maxDatagramSize, Tracer: tracer})
 	return s
@@ -80,6 +97,7 @@ func (s *Sender) Ready(now cca.Time) (ok bool, wake cca.Time, hasWake bool) {
 func (s *Sender) OnSent(now cca.Time, ssrc uint32, rtpSeq uint16, size int) uint64 {
 	seq := s.nextSeq
 	s.nextSeq++
+	s.purgeLost(now)
 	s.cc.OnPacketSent(now, seq, size, true)
 	s.inFlight += size
 	s.sent[seq] = SentPacket{Seq: seq, SSRC: ssrc, RTPSeq: rtpSeq, Size: size, SentAt: now}
@@ -103,19 +121,23 @@ func (s *Sender) PacketByRTP(ssrc uint32, rtpSeq uint16) (SentPacket, bool) {
 	return s.Packet(seq)
 }
 
-// Remove drops the state of an acknowledged or lost packet and removes it
-// from bytes in flight.
+// Remove drops the state of an in-flight packet and removes it from bytes in
+// flight.
 func (s *Sender) Remove(seq uint64) (SentPacket, bool) {
 	p, ok := s.sent[seq]
 	if !ok {
 		return SentPacket{}, false
 	}
 	delete(s.sent, seq)
-	if k := (rtpKey{p.SSRC, p.RTPSeq}); s.byRTP[k] == seq {
-		delete(s.byRTP, k)
-	}
+	s.dropRTPKey(p)
 	s.inFlight -= p.Size
 	return p, true
+}
+
+func (s *Sender) dropRTPKey(p SentPacket) {
+	if k := (rtpKey{p.SSRC, p.RTPSeq}); s.byRTP[k] == p.Seq {
+		delete(s.byRTP, k)
+	}
 }
 
 // BytesInFlight returns the size of the sent packets that are neither
@@ -129,18 +151,23 @@ func (s *Sender) PacingRate() uint64 { return s.cc.PacingRate() }
 // and drives the controller's callbacks.
 //
 // Packets already acknowledged or unknown are ignored. Packets reported as not
-// received are left untouched.
+// received are left untouched. A packet reported as received after it was
+// declared lost is reported with OnSpuriousLoss.
 //
 // The RTT sample uses the largest newly acknowledged packet. With a report
 // time, the ack delay is the report time minus the packet's arrival time.
 // Without one (TWCC), the ack delay is 0 and the RTT includes the delay until
 // the receiver sent the report, which overestimates the path RTT.
 //
-// The priorInFlight passed to OnPacketAcked is the bytes in flight before the
-// report.
+// After the acknowledgements, packets are declared lost as in RFC 9002: a
+// packet is lost if a packet at least 3 higher is acknowledged or if it was
+// sent at least 9/8 * max(smoothed RTT, latest RTT) ago and a higher packet is
+// acknowledged. The priorInFlight passed to OnPacketAcked is the bytes in
+// flight before the report.
 func (s *Sender) OnFeedback(now cca.Time, fb Feedback) {
 	prior := s.inFlight
 	var acked []cca.AckedPacket
+	var spurious []uint64
 	var largest SentPacket
 	var largestArrival cca.Time
 	ce := false
@@ -148,23 +175,26 @@ func (s *Sender) OnFeedback(now cca.Time, fb Feedback) {
 		if !r.Received {
 			continue
 		}
-		p, ok := s.lookup(fb.Key, r)
+		seq, ok := s.resolve(fb.Key, r)
 		if !ok {
 			continue
 		}
-		s.Remove(p.Seq)
-		acked = append(acked, cca.AckedPacket{Seq: p.Seq, Size: p.Size, SentAt: p.SentAt, Arrival: r.Arrival})
-		if len(acked) == 1 || p.Seq > largest.Seq {
-			largest, largestArrival = p, r.Arrival
+		if p, ok := s.sent[seq]; ok {
+			s.Remove(seq)
+			acked = append(acked, cca.AckedPacket{Seq: p.Seq, Size: p.Size, SentAt: p.SentAt, Arrival: r.Arrival})
+			if len(acked) == 1 || p.Seq > largest.Seq {
+				largest, largestArrival = p, r.Arrival
+			}
+			ce = ce || r.ECN == CE
+		} else if p, ok := s.lost[seq]; ok {
+			s.forgetLost(p)
+			spurious = append(spurious, seq)
 		}
-		ce = ce || r.ECN == CE
-	}
-	if len(acked) == 0 {
-		return
 	}
 	slices.SortFunc(acked, func(a, b cca.AckedPacket) int { return cmp.Compare(a.Seq, b.Seq) })
+	slices.Sort(spurious)
 
-	if !s.hasLargestAcked || largest.Seq > s.largestAcked {
+	if len(acked) > 0 && (!s.hasLargestAcked || largest.Seq > s.largestAcked) {
 		s.largestAcked, s.hasLargestAcked = largest.Seq, true
 		var ackDelay time.Duration
 		if fb.HasReportTime && !largestArrival.IsZero() {
@@ -178,27 +208,122 @@ func (s *Sender) OnFeedback(now cca.Time, fb Feedback) {
 	if ce {
 		s.cc.OnECNCE(largest.Seq)
 	}
+	s.detectLoss(now)
+	for _, seq := range spurious {
+		s.cc.OnSpuriousLoss(seq)
+	}
 	for _, p := range acked {
 		s.cc.OnPacketAcked(p, prior)
 	}
+	s.purgeLost(now)
 }
 
-// lookup finds the in-flight packet a result refers to.
-func (s *Sender) lookup(key KeyKind, r PacketResult) (SentPacket, bool) {
+// LossTime returns the earliest time at which a packet becomes lost by the
+// time threshold if nothing else is acknowledged. The caller calls OnTimeout
+// at that time. ok is false if no packet is pending.
+func (s *Sender) LossTime() (t cca.Time, ok bool) { return s.lossTime, s.hasLoss }
+
+// OnTimeout declares packets lost whose time threshold expired at now. The
+// caller calls it when the time returned by LossTime is reached.
+func (s *Sender) OnTimeout(now cca.Time) {
+	s.detectLoss(now)
+	s.purgeLost(now)
+}
+
+// lossDelay is the time threshold, and false if there is no RTT measurement.
+func (s *Sender) lossDelay() (time.Duration, bool) {
+	if !s.rtt.HasMeasurement() {
+		return 0, false
+	}
+	d := max(s.rtt.SmoothedRTT(), s.rtt.LatestRTT())
+	return max(d+d/8, rtt.TimerGranularity), true
+}
+
+// detectLoss declares lost the in-flight packets below the largest
+// acknowledged one that exceed the packet or time threshold and recomputes
+// the pending loss time.
+func (s *Sender) detectLoss(now cca.Time) {
+	s.hasLoss = false
+	if !s.hasLargestAcked {
+		return
+	}
+	delay, hasDelay := s.lossDelay()
+	var lost []SentPacket
+	for _, p := range s.sent {
+		if p.Seq >= s.largestAcked {
+			continue
+		}
+		if s.largestAcked-p.Seq >= packetThreshold || (hasDelay && !p.SentAt.Add(delay).After(now)) {
+			lost = append(lost, p)
+			continue
+		}
+		if hasDelay {
+			if t := p.SentAt.Add(delay); !s.hasLoss || t.Before(s.lossTime) {
+				s.lossTime, s.hasLoss = t, true
+			}
+		}
+	}
+	slices.SortFunc(lost, func(a, b SentPacket) int { return cmp.Compare(a.Seq, b.Seq) })
+	for _, p := range lost {
+		s.Remove(p.Seq)
+		// The RTP key stays so that a later report can find the packet.
+		if _, ok := s.byRTP[rtpKey{p.SSRC, p.RTPSeq}]; !ok {
+			s.byRTP[rtpKey{p.SSRC, p.RTPSeq}] = p.Seq
+		}
+		s.lost[p.Seq] = p
+		s.lostAt[p.Seq] = now
+		s.lostQ = append(s.lostQ, p.Seq)
+		s.cc.OnPacketLost(p.Seq, p.Size)
+	}
+}
+
+// forgetLost drops a declared-lost packet.
+func (s *Sender) forgetLost(p SentPacket) {
+	delete(s.lost, p.Seq)
+	delete(s.lostAt, p.Seq)
+	s.dropRTPKey(p)
+}
+
+// purgeLost drops declared-lost packets older than a few RTTs and the oldest
+// ones beyond the size bound.
+func (s *Sender) purgeLost(now cca.Time) {
+	retention := lostRetention * cca.DefaultInitialRTT
+	if d, ok := s.lossDelay(); ok {
+		retention = lostRetention * d
+	}
+	for len(s.lostQ) > 0 {
+		seq := s.lostQ[0]
+		p, ok := s.lost[seq]
+		if ok && len(s.lost) <= maxLost && now.Sub(s.lostAt[seq]) <= retention {
+			break
+		}
+		if ok {
+			s.forgetLost(p)
+		}
+		s.lostQ = s.lostQ[1:]
+	}
+	if len(s.lostQ) == 0 {
+		s.lostQ = nil
+	}
+}
+
+// resolve finds the transport-wide sequence number a result refers to.
+func (s *Sender) resolve(key KeyKind, r PacketResult) (uint64, bool) {
 	if key == KeyRTPSeq {
-		return s.PacketByRTP(r.SSRC, r.Seq)
+		seq, ok := s.byRTP[rtpKey{r.SSRC, r.Seq}]
+		return seq, ok
 	}
 	if s.nextSeq == 0 {
-		return SentPacket{}, false
+		return 0, false
 	}
 	// The wire seq refers to the largest sent seq at or below the highest.
 	highest := s.nextSeq - 1
 	seq := highest&^0xffff | uint64(r.Seq)
 	if seq > highest {
 		if highest < 1<<16 {
-			return SentPacket{}, false
+			return 0, false
 		}
 		seq -= 1 << 16
 	}
-	return s.Packet(seq)
+	return seq, true
 }

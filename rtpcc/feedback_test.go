@@ -153,9 +153,9 @@ func TestFeedbackNoRTTSampleWithoutAdvance(t *testing.T) {
 	for i := range 3 {
 		s.OnSent(at(time.Duration(i)*ms), 1, uint16(i), 100)
 	}
-	s.OnFeedback(at(10*ms), twcc(recv(2, 0)))
+	s.OnFeedback(at(50*ms), twcc(recv(2, 0)))
 	// Packet 0 is acknowledged late and is below the largest acknowledged.
-	s.OnFeedback(at(20*ms), twcc(recv(0, 0)))
+	s.OnFeedback(at(52*ms), twcc(recv(0, 0)))
 	if len(cc.rttSamples) != 1 {
 		t.Fatalf("rtt samples %v", cc.rttSamples)
 	}
