@@ -154,10 +154,8 @@ func (s *Sender) PacingRate() uint64 { return s.cc.PacingRate() }
 // received are left untouched. A packet reported as received after it was
 // declared lost is reported with OnSpuriousLoss.
 //
-// The RTT sample uses the largest newly acknowledged packet. With a report
-// time, the ack delay is the report time minus the packet's arrival time.
-// Without one (TWCC), the ack delay is 0 and the RTT includes the delay until
-// the receiver sent the report, which overestimates the path RTT.
+// The RTT sample uses the largest newly acknowledged packet and includes the
+// delay until the receiver sent the report, with or without a report time.
 //
 // After the acknowledgements, packets are declared lost as in RFC 9002: a
 // packet is lost if a packet at least 3 higher is acknowledged or if it was
@@ -169,7 +167,6 @@ func (s *Sender) OnFeedback(now cca.Time, fb Feedback) {
 	var acked []cca.AckedPacket
 	var spurious []uint64
 	var largest SentPacket
-	var largestArrival cca.Time
 	ce := false
 	for _, r := range fb.Packets {
 		if !r.Received {
@@ -183,7 +180,7 @@ func (s *Sender) OnFeedback(now cca.Time, fb Feedback) {
 			s.Remove(seq)
 			acked = append(acked, cca.AckedPacket{Seq: p.Seq, Size: p.Size, SentAt: p.SentAt, Arrival: r.Arrival})
 			if len(acked) == 1 || p.Seq > largest.Seq {
-				largest, largestArrival = p, r.Arrival
+				largest = p
 			}
 			ce = ce || r.ECN == CE
 		} else if p, ok := s.lost[seq]; ok {
@@ -196,12 +193,8 @@ func (s *Sender) OnFeedback(now cca.Time, fb Feedback) {
 
 	if len(acked) > 0 && (!s.hasLargestAcked || largest.Seq > s.largestAcked) {
 		s.largestAcked, s.hasLargestAcked = largest.Seq, true
-		var ackDelay time.Duration
-		if fb.HasReportTime && !largestArrival.IsZero() {
-			ackDelay = max(fb.ReportTime.Sub(largestArrival), 0)
-		}
 		if d := now.Sub(largest.SentAt); d > 0 {
-			s.rtt.UpdateRTT(d, ackDelay)
+			s.rtt.UpdateRTT(d, 0)
 			s.cc.OnRTTSample(largest.SentAt, now, s.rtt.LatestRTT())
 		}
 	}

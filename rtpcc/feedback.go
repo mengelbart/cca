@@ -45,7 +45,8 @@ type Feedback struct {
 	Key     KeyKind
 	Packets []PacketResult
 	// ReportTime is the time the report was generated, in the same clock as
-	// PacketResult.Arrival. Only valid if HasReportTime.
+	// PacketResult.Arrival. Only valid if HasReportTime. RTT samples do not
+	// subtract the ack delay derived from it.
 	ReportTime    cca.Time
 	HasReportTime bool
 }

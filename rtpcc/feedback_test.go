@@ -65,7 +65,6 @@ func TestFeedbackTWCC(t *testing.T) {
 
 func TestFeedbackCCFB(t *testing.T) {
 	s, cc := newTestSender()
-	// The estimator subtracts the ack delay down to the min RTT only.
 	s.OnSent(at(-100*ms), 3, 0, 100)
 	s.OnFeedback(at(-80*ms), Feedback{Key: KeyRTPSeq, Packets: []PacketResult{{SSRC: 3, Seq: 0, Received: true}}})
 	cc.calls, cc.acked, cc.rttSamples = nil, nil, nil
@@ -88,8 +87,8 @@ func TestFeedbackCCFB(t *testing.T) {
 	if got := ackedSeqs(cc); !slices.Equal(got, []uint64{1, 2}) {
 		t.Fatalf("acked %v", got)
 	}
-	// Largest acked is seq 2, sent at 10ms, report delayed 10ms after its arrival.
-	if want := (rttSample{at(10 * ms), at(50 * ms), 30 * ms}); cc.rttSamples[0] != want {
+	// Largest acked is seq 2, sent at 10ms. The report delay is not subtracted.
+	if want := (rttSample{at(10 * ms), at(50 * ms), 40 * ms}); cc.rttSamples[0] != want {
 		t.Fatalf("rtt sample %+v, want %+v", cc.rttSamples[0], want)
 	}
 	if s.BytesInFlight() != 1000 {
@@ -189,20 +188,5 @@ func TestFeedbackECN(t *testing.T) {
 	s.OnFeedback(at(30*ms), twcc(ceMark, recv(3, 0)))
 	if want := []string{"rtt", "acked"}; !slices.Equal(cc.calls, want) {
 		t.Fatalf("calls %v", cc.calls)
-	}
-}
-
-func TestFeedbackAckDelayClamp(t *testing.T) {
-	s, cc := newTestSender()
-	s.OnSent(at(0), 1, 0, 100)
-	// A report time before the arrival gives no negative ack delay.
-	s.OnFeedback(at(30*ms), Feedback{
-		Key:           KeyRTPSeq,
-		Packets:       []PacketResult{{SSRC: 1, Seq: 0, Received: true, Arrival: at(100 * ms)}},
-		ReportTime:    at(90 * ms),
-		HasReportTime: true,
-	})
-	if cc.rttSamples[0].rtt != 30*ms {
-		t.Fatalf("rtt %v", cc.rttSamples[0].rtt)
 	}
 }
