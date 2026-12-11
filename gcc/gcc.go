@@ -39,6 +39,7 @@ const (
 	gccEmptyQueue                           = 10 * time.Millisecond  // network queue considered empty below this
 	gccBacklogDrainFactor                   = 0.95                   // of the capacity estimate
 	gccRecentRTTWindow                      = 100 * time.Millisecond
+	gccMinRTTWindow                         = 10 * time.Second     // window of the base RTT estimate
 	gccMaxMultiplicativeInc                 = 0.5                  // per second
 	gccStandingQueueShare                   = 0.5                  // of the capacity before a standing queue: floor for delay-based cuts
 	gccFastProbeMargin                      = 1.05                 // acked rate above the capacity before a probe that confirms more capacity
@@ -145,7 +146,8 @@ type Sender struct {
 	hasRateBudget  bool
 
 	recentRTTs   []rttSample
-	rampStart    cca.Time // start of the multiplicative ramp: last decrease or capacity estimate reset
+	minRTTs      []rttSample // increasing in time and rtt, minimum within gccMinRTTWindow first
+	rampStart    cca.Time    // start of the multiplicative ramp: last decrease or capacity estimate reset
 	hasRampStart bool
 	bandSince    cca.Time // when the rate entered the capacity band
 	inBandSince  bool
@@ -299,6 +301,7 @@ func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
 	c.hasAck = true
 	c.lastSampleSend = sendTime
 	c.addRecentRTT(ackTime, rtt)
+	c.addMinRTT(ackTime, rtt)
 	c.acked.Prune(ackTime)
 	c.maybeUpdateLossRate(ackTime)
 	if c.trendline.OnSample(sendTime, ackTime, rtt) {
@@ -326,18 +329,40 @@ func (c *Sender) addRecentRTT(now cca.Time, rtt time.Duration) {
 	c.recentRTTs = append(c.recentRTTs, rttSample{t: now, rtt: rtt})
 }
 
+func (c *Sender) addMinRTT(now cca.Time, rtt time.Duration) {
+	for len(c.minRTTs) > 0 && c.minRTTs[len(c.minRTTs)-1].rtt >= rtt {
+		c.minRTTs = c.minRTTs[:len(c.minRTTs)-1]
+	}
+	c.minRTTs = append(c.minRTTs, rttSample{t: now, rtt: rtt})
+	i := 0
+	for i < len(c.minRTTs)-1 && now.Sub(c.minRTTs[i].t) > gccMinRTTWindow {
+		i++
+	}
+	if i > 0 {
+		c.minRTTs = append(c.minRTTs[:0], c.minRTTs[i:]...)
+	}
+}
+
+// baseRTT returns the minimum RTT within gccMinRTTWindow, or 0 without samples.
+func (c *Sender) baseRTT() time.Duration {
+	if len(c.minRTTs) == 0 {
+		return 0
+	}
+	return c.minRTTs[0].rtt
+}
+
 // standingQueue reports whether the minimum RTT of the last gccRecentRTTWindow
-// exceeds the path's minimum RTT by more than max(gccStandingQueueMin, minRTT/2).
+// exceeds the base RTT by more than max(gccStandingQueueMin, minRTT/2).
 // The windowed minimum filters out ack delay jitter.
 func (c *Sender) standingQueue() bool {
 	d, ok := c.queueDelay()
-	return ok && d > max(gccStandingQueueMin, c.rttStats.MinRTT()/2)
+	return ok && d > max(gccStandingQueueMin, c.baseRTT()/2)
 }
 
 // queueDelay estimates the network queueing delay as the minimum RTT of the last
-// gccRecentRTTWindow minus the path's minimum RTT.
+// gccRecentRTTWindow minus the base RTT.
 func (c *Sender) queueDelay() (time.Duration, bool) {
-	minRTT := c.rttStats.MinRTT()
+	minRTT := c.baseRTT()
 	if minRTT == 0 || len(c.recentRTTs) == 0 {
 		return 0, false
 	}
