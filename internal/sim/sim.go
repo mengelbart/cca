@@ -60,7 +60,15 @@ type Link struct {
 	Rate     func(time.Duration) uint64 // bit/s
 	Buffer   int                        // bytes
 	OWD      time.Duration
+	OWDAt    func(time.Duration) time.Duration // overrides OWD if set
 	lastDept time.Duration
+}
+
+func (l *Link) owd(now time.Duration) time.Duration {
+	if l.OWDAt != nil {
+		return l.OWDAt(now)
+	}
+	return l.OWD
 }
 
 // Result holds per-phase results.
@@ -141,11 +149,11 @@ func Run(link *Link, flows []*Flow, phases []time.Duration) Result {
 				ev := event{seq: f.seq, sent: now}
 				if queued+WireSize > link.Buffer {
 					ev.lost = true
-					ev.at = max(link.lastDept, now) + 2*link.OWD + 5*time.Millisecond
+					ev.at = max(link.lastDept, now) + 2*link.owd(now) + 5*time.Millisecond
 				} else {
 					dept := max(link.lastDept, now) + time.Duration(WireSize*8*uint64(time.Second)/rate)
 					link.lastDept = dept
-					ev.at = dept + 2*link.OWD
+					ev.at = dept + 2*link.owd(now)
 					if ph := phaseOf(now); ph >= 0 {
 						f.delivered[ph] += WireSize
 						f.delays[ph] = append(f.delays[ph], dept-created)
