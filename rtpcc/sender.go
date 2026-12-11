@@ -8,6 +8,7 @@
 package rtpcc
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -161,15 +162,7 @@ func (s *Sender) OnFeedback(now cca.Time, fb Feedback) {
 	if len(acked) == 0 {
 		return
 	}
-	slices.SortFunc(acked, func(a, b cca.AckedPacket) int {
-		switch {
-		case a.Seq < b.Seq:
-			return -1
-		case a.Seq > b.Seq:
-			return 1
-		}
-		return 0
-	})
+	slices.SortFunc(acked, func(a, b cca.AckedPacket) int { return cmp.Compare(a.Seq, b.Seq) })
 
 	if !s.hasLargestAcked || largest.Seq > s.largestAcked {
 		s.largestAcked, s.hasLargestAcked = largest.Seq, true
