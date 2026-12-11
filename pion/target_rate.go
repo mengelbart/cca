@@ -39,8 +39,8 @@ func WithRateSmoothing(alpha float64) Option {
 }
 
 // WithTargetRateCallback sets a function called with the new target rate in
-// bit/s whenever it changes. It runs on the goroutine that updated the rate
-// and must not block.
+// bit/s whenever it changes. It runs on the goroutine that reads RTCP, without
+// the Controller's locks held, and must not block.
 func WithTargetRateCallback(f func(rate uint64)) Option {
 	return func(c *Controller) error {
 		c.onRate = f
@@ -57,14 +57,20 @@ func (c *Controller) TargetRate() uint64 {
 }
 
 // updateTargetRate samples the controller's pacing rate, smooths it and
-// notifies the callback if the result changed. The caller must hold c.mu.
-func (c *Controller) updateTargetRate() {
+// reports whether the result changed. The caller must hold c.mu and passes a
+// changed rate to notifyRate after releasing it.
+func (c *Controller) updateTargetRate() (rate uint64, changed bool) {
 	smoothed := c.rate.update(c.sender.cc.PacingRate())
 	c.rateMu.Lock()
-	changed := smoothed != c.lastRate
+	defer c.rateMu.Unlock()
+	changed = smoothed != c.lastRate
 	c.lastRate = smoothed
-	c.rateMu.Unlock()
-	if changed && c.onRate != nil {
-		c.onRate(smoothed)
+	return smoothed, changed
+}
+
+// notifyRate calls the target rate callback, if any.
+func (c *Controller) notifyRate(rate uint64) {
+	if c.onRate != nil {
+		c.onRate(rate)
 	}
 }
