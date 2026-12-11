@@ -24,6 +24,32 @@ type fakeController struct {
 	hasNextSend  bool
 	rate         uint64
 	sent         []sentCall
+	calls        []string // feedback callbacks in call order
+	acked        []cca.AckedPacket
+	priors       []int
+	rttSamples   []rttSample
+	ceLargest    []uint64
+}
+
+type rttSample struct {
+	sentAt, now cca.Time
+	rtt         time.Duration
+}
+
+func (c *fakeController) OnRTTSample(sentAt, now cca.Time, rtt time.Duration) {
+	c.calls = append(c.calls, "rtt")
+	c.rttSamples = append(c.rttSamples, rttSample{sentAt, now, rtt})
+}
+
+func (c *fakeController) OnECNCE(largest uint64) {
+	c.calls = append(c.calls, "ce")
+	c.ceLargest = append(c.ceLargest, largest)
+}
+
+func (c *fakeController) OnPacketAcked(p cca.AckedPacket, prior int) {
+	c.calls = append(c.calls, "acked")
+	c.acked = append(c.acked, p)
+	c.priors = append(c.priors, prior)
 }
 
 func (c *fakeController) CanSend(inFlight int) bool       { return inFlight < c.cwnd }
