@@ -57,6 +57,59 @@ func TestDecreasesOnGrowingDelay(t *testing.T) {
 	less(t, float64(c.PacingRate()), 1_000_000)
 }
 
+// driveTS sends one 1200 byte packet every interval for the given duration and
+// acks each with RTT sample rtt and a receive timestamp send time + owdOf(t) in
+// a receiver clock offset by an hour.
+func driveTS(c *Sender, est *rtt.Estimator, start cca.Time, seq *uint64, d, interval, rtt time.Duration, owdOf func(time.Duration) time.Duration, offset time.Duration) {
+	for t := time.Duration(0); t < d; t += interval {
+		sendTime := start.Add(offset + t)
+		c.OnPacketSent(sendTime, *seq, 1200, true)
+		est.UpdateRTT(rtt, 0)
+		c.OnRTTSample(sendTime, sendTime.Add(rtt), rtt)
+		arrival := sendTime.Add(time.Hour + owdOf(offset+t))
+		c.OnPacketAcked(cca.AckedPacket{Seq: *seq, Size: 1200, SentAt: sendTime, Arrival: arrival}, 0)
+		*seq++
+	}
+}
+
+func TestReceiveTimestampsDriveTrendline(t *testing.T) {
+	c, est := newTestSender()
+	var seq uint64
+	interval := 9600 * time.Microsecond // 1 Mbit/s
+	stableOWD := func(time.Duration) time.Duration { return 20 * time.Millisecond }
+	driveTS(c, est, testStart, &seq, 2*time.Second, interval, 40*time.Millisecond, stableOWD, 0)
+	eq(t, true, c.useArrival)
+	eq(t, usageNormal, c.trendline.Usage())
+	before := c.PacingRate()
+	// the one-way delay grows by 100 ms per second while RTT samples stay flat
+	driveTS(c, est, testStart, &seq, time.Second, interval, 40*time.Millisecond, func(t time.Duration) time.Duration {
+		return 20*time.Millisecond + (t-2*time.Second)/10
+	}, 2*time.Second)
+	less(t, float64(c.PacingRate()), float64(before))
+}
+
+func TestReceiveTimestampsIgnoreRTT(t *testing.T) {
+	c, est := newTestSender()
+	var seq uint64
+	interval := 9600 * time.Microsecond
+	stableOWD := func(time.Duration) time.Duration { return 20 * time.Millisecond }
+	driveTS(c, est, testStart, &seq, 2*time.Second, interval, 40*time.Millisecond, stableOWD, 0)
+	// RTT samples grow by 100 ms per second, receive timestamps don't
+	for d := 2 * time.Second; d < 3*time.Second; d += interval {
+		driveTS(c, est, testStart, &seq, interval, interval, 40*time.Millisecond+(d-2*time.Second)/10, stableOWD, d)
+		if c.trendline.Usage() == usageOverusing {
+			t.Fatalf("overuse at %v", d)
+		}
+	}
+}
+
+func TestZeroArrivalKeepsRTTMode(t *testing.T) {
+	c, est := newTestSender()
+	var seq uint64
+	drive(c, est, testStart, &seq, time.Second, 4800*time.Microsecond, stable, 0)
+	eq(t, false, c.useArrival)
+}
+
 func TestLossReducesRate(t *testing.T) {
 	c, est := newTestSender()
 	var seq uint64

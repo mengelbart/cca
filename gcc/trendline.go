@@ -47,17 +47,18 @@ type trendlinePoint struct {
 	x, y float64 // arrival time (ms since first group), smoothed accumulated delay (ms)
 }
 
-// packetGroup aggregates RTT samples of packets sent within gccBurstInterval.
+// packetGroup aggregates samples of packets sent within gccBurstInterval.
 type packetGroup struct {
 	firstSend cca.Time
 	lastSend  cca.Time
-	arrival   cca.Time // estimated arrival of the last packet: lastSend + one-way-equivalent delay
+	arrival   cca.Time // latest arrival in the group
 	valid     bool
 }
 
-// trendlineEstimator estimates the delay gradient from sender-side RTT samples.
-// A packet's "arrival" is approximated as its send time plus its RTT sample,
-// so inter-group arrival deltas minus send deltas equal RTT differences.
+// trendlineEstimator estimates the delay gradient from per-packet send and
+// arrival times. Arrival times are either receiver timestamps or send time
+// plus RTT. Only differences between arrival times are used, so their clock
+// may have any offset to the sender's.
 type trendlineEstimator struct {
 	current, prev packetGroup
 
@@ -86,10 +87,9 @@ func newTrendlineEstimator() *trendlineEstimator {
 	}
 }
 
-// OnSample adds an RTT sample. It returns true when a group was completed and
-// the detector state was updated.
-func (t *trendlineEstimator) OnSample(sendTime, now cca.Time, rtt time.Duration) bool {
-	arrival := sendTime.Add(rtt)
+// OnSample adds a packet sent at sendTime that arrived at arrival. It returns
+// true when a group was completed and the detector state was updated.
+func (t *trendlineEstimator) OnSample(sendTime, arrival, now cca.Time) bool {
 	if !t.current.valid {
 		t.current = packetGroup{firstSend: sendTime, lastSend: sendTime, arrival: arrival, valid: true}
 		return false
