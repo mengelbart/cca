@@ -114,6 +114,11 @@ type Sender struct {
 	avgRate     float64 // EWMA of cwnd/srtt in bytes/s, updated once per RTT
 	lastAckTime cca.Time
 	hasAck      bool
+	// With receive timestamps, acks arrive in periodic reports: the send times
+	// of the packets acked at lastAckTime and the smoothed time they span.
+	firstSent, lastSent cca.Time
+	hasSent             bool
+	reportSpan          time.Duration
 
 	invDelta       float64
 	competitive    bool
@@ -196,6 +201,13 @@ func (c *Sender) rttMin() time.Duration {
 	return m
 }
 
+// loopTime returns how long a packet stays in flight at an RTT of rtt. An RTT
+// sample is taken for the newest packet of a report, the oldest one was in
+// flight for the report's send time span longer.
+func (c *Sender) loopTime(rtt time.Duration) time.Duration {
+	return rtt + c.reportSpan
+}
+
 // rate returns cwnd / rttStanding.
 func (c *Sender) rate() pacer.Bandwidth {
 	rtt := c.rttStanding()
@@ -229,6 +241,10 @@ func (c *Sender) CanSend(bytesInFlight int) bool { return bytesInFlight < c.cwnd
 func (c *Sender) CongestionWindow() int { return c.cwnd }
 
 func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
+	if c.hasSent {
+		c.reportSpan += (c.lastSent.Sub(c.firstSent) - c.reportSpan) / 8
+		c.hasSent = false
+	}
 	c.lastAckTime = ackTime
 	c.hasAck = true
 	c.minRTT.Add(ackTime, rtt)
@@ -241,7 +257,8 @@ func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
 	c.maybeUpdateVelocity(ackTime)
 }
 
-// targetExceeded reports whether cwnd / rttStanding exceeds 1 / (delta * queueing delay).
+// targetExceeded reports whether cwnd / loopTime(rttStanding) exceeds
+// 1 / (delta * queueing delay).
 func (c *Sender) targetExceeded() bool {
 	standing := c.rttStanding()
 	dq := standing - c.rttMin()
@@ -249,11 +266,17 @@ func (c *Sender) targetExceeded() bool {
 		return false
 	}
 	pkts := float64(c.cwnd) / float64(c.maxDatagramSize)
-	return pkts*dq.Seconds() > c.invDelta*standing.Seconds()
+	return pkts*dq.Seconds() > c.invDelta*c.loopTime(standing).Seconds()
 }
 
 func (c *Sender) OnPacketAcked(p cca.AckedPacket, priorInFlight int) {
 	ackedBytes := p.Size
+	if !p.Arrival.IsZero() {
+		if !c.hasSent {
+			c.firstSent, c.lastSent, c.hasSent = p.SentAt, p.SentAt, true
+		}
+		c.firstSent, c.lastSent = min(c.firstSent, p.SentAt), max(c.lastSent, p.SentAt)
+	}
 	c.ackedSinceCheck += ackedBytes
 	if !c.hasAck || c.probing {
 		return
@@ -447,7 +470,7 @@ func (c *Sender) enterCompetitiveMode(now cca.Time, trigger string) {
 		queuePkts := (c.rttStanding() - c.rttMin()).Seconds() * capacity / float64(c.maxDatagramSize)
 		c.invDelta = min(max(queuePkts/2, copaDefaultInvDelta), copaMaxInvDeltaSS)
 		// start at half of the path's BDP including the queue
-		c.cwnd = max(c.cwnd, int(capacity*c.rttStanding().Seconds()/2))
+		c.cwnd = max(c.cwnd, int(capacity*c.loopTime(c.rttStanding()).Seconds()/2))
 	}
 	c.modeSince = now
 	c.hasModeSince = true
@@ -463,7 +486,7 @@ func (c *Sender) startDrainProbe(now cca.Time, early bool) {
 	c.probeStartStanding = c.rttStanding()
 	c.probeMinRTT = 0
 	// without a competitor, this window drains the queue
-	drain := copaProbeDrain * c.rttMin().Seconds() / c.probeStartStanding.Seconds()
+	drain := copaProbeDrain * c.loopTime(c.rttMin()).Seconds() / c.loopTime(c.probeStartStanding).Seconds()
 	c.cwnd = max(int(drain*float64(c.cwnd)), copaMinCwndPkts*c.maxDatagramSize)
 	if early {
 		c.maybeTraceState(StateDrainProbe, "probe_start_delivery_rate")
@@ -498,7 +521,7 @@ func (c *Sender) updateDrainProbe(sendTime, now cca.Time, rtt time.Duration) {
 	if c.probeMinRTT-minRTT <= threshold {
 		c.enterDefaultMode(now, "drain_probe")
 		// the probe window already has no standing queue
-		c.cwnd = max(c.cwnd, int(rate*minRTT.Seconds()))
+		c.cwnd = max(c.cwnd, int(rate*c.loopTime(minRTT).Seconds()))
 		return
 	}
 	c.cwnd = max(c.cwnd, c.probeSavedCwnd)
@@ -521,10 +544,10 @@ func (c *Sender) enterDefaultMode(now cca.Time, trigger string) {
 		c.capacityMax.Add(now, time.Duration(capacity))
 	}
 	if standing := c.rttStanding(); standing > 0 {
-		cwnd := float64(c.cwnd) * c.rttMin().Seconds() / standing.Seconds()
+		cwnd := float64(c.cwnd) * c.loopTime(c.rttMin()).Seconds() / c.loopTime(standing).Seconds()
 		if capacity > 0 {
 			// alone, the window doesn't need to exceed the current BDP
-			cwnd = min(cwnd, capacity*standing.Seconds())
+			cwnd = min(cwnd, capacity*c.loopTime(standing).Seconds())
 		}
 		c.cwnd = max(int(cwnd), copaMinCwndPkts*c.maxDatagramSize)
 	}
@@ -586,8 +609,8 @@ func (c *Sender) SetMaxDatagramSize(s int) {
 	c.pacer.SetMaxDatagramSize(s)
 }
 
-// PacingRate returns copaAppRateFactor * cwnd / min(srtt, 2 * RTTstanding), the
-// rate an application should send at.
+// PacingRate returns copaAppRateFactor * cwnd / loopTime(min(srtt,
+// 2 * RTTstanding)), the rate an application should send at.
 func (c *Sender) PacingRate() uint64 {
 	rtt := c.rttStats.SmoothedRTT()
 	if standing := c.rttStanding(); standing > 0 {
@@ -596,7 +619,7 @@ func (c *Sender) PacingRate() uint64 {
 	if rtt == 0 {
 		rtt = cca.DefaultInitialRTT
 	}
-	return uint64(copaAppRateFactor * float64(pacer.BandwidthFromDelta(c.cwnd, rtt)/pacer.BitsPerSecond))
+	return uint64(copaAppRateFactor * float64(pacer.BandwidthFromDelta(c.cwnd, c.loopTime(rtt))/pacer.BitsPerSecond))
 }
 
 func (c *Sender) maybeTraceState(s, trigger string) {
