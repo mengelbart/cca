@@ -36,10 +36,15 @@ type Flow struct {
 	AppLimit bool // send at the pacing rate, otherwise bulk
 	// ReceiveTimestamps reports the arrival time of acked packets.
 	ReceiveTimestamps bool
-	Active            func(time.Duration) bool
+	// FeedbackInterval batches acknowledgements into periodic reports processed
+	// by an rtpcc.Sender. Zero acknowledges every packet on its own.
+	FeedbackInterval time.Duration
+	Active           func(time.Duration) bool
 	// Debug is called once per tick, if set.
 	Debug func(now time.Duration)
 
+	newCC    func(cca.Config) cca.Controller
+	batched  *batched
 	inFlight int
 	seq      uint64
 	events   []event
@@ -58,6 +63,7 @@ func NewFlow(newCC func(cca.Config) cca.Controller, appLimit bool) *Flow {
 		CC:       newCC(cca.Config{RTT: est, MaxDatagramSize: PacketSize}),
 		RTT:      est,
 		AppLimit: appLimit,
+		newCC:    newCC,
 	}
 }
 
@@ -84,6 +90,13 @@ type Result struct {
 	Phases []time.Duration
 }
 
+func (f *Flow) bytesInFlight() int {
+	if f.batched != nil {
+		return f.batched.sender.BytesInFlight()
+	}
+	return f.inFlight
+}
+
 type slowStartExiter interface{ MaybeExitSlowStart() }
 
 // Run runs the flows over a shared link. phases are the phase boundaries.
@@ -104,6 +117,9 @@ func Run(link *Link, flows []*Flow, phases []time.Duration) Result {
 	for _, f := range flows {
 		f.delivered = make([]float64, n)
 		f.delays = make([][]time.Duration, n)
+		if f.FeedbackInterval > 0 {
+			f.batched = f.newBatched()
+		}
 	}
 	const tick = 100 * time.Microsecond
 	for now := time.Duration(0); now < end; now += tick {
@@ -113,6 +129,9 @@ func Run(link *Link, flows []*Flow, phases []time.Duration) Result {
 			}
 		}
 		for _, f := range flows {
+			if f.batched != nil {
+				f.deliver(now, link.owd(now))
+			}
 			for len(f.events) > 0 && f.events[0].at <= now {
 				ev := f.events[0]
 				f.events = f.events[1:]
@@ -146,14 +165,18 @@ func Run(link *Link, flows []*Flow, phases []time.Duration) Result {
 					f.backlog = append(f.backlog, now)
 				}
 			}
-			for (!f.AppLimit || len(f.backlog) > 0) && f.CC.CanSend(f.inFlight) && f.CC.HasPacingBudget(Start.Add(now)) {
+			for (!f.AppLimit || len(f.backlog) > 0) && f.CC.CanSend(f.bytesInFlight()) && f.CC.HasPacingBudget(Start.Add(now)) {
 				created := now
 				if f.AppLimit {
 					created = f.backlog[0]
 					f.backlog = f.backlog[1:]
 				}
-				f.CC.OnPacketSent(Start.Add(now), f.seq, PacketSize, true)
-				f.inFlight += PacketSize
+				if f.batched != nil {
+					f.batched.sender.OnSent(Start.Add(now), 1, uint16(f.seq), PacketSize)
+				} else {
+					f.CC.OnPacketSent(Start.Add(now), f.seq, PacketSize, true)
+					f.inFlight += PacketSize
+				}
 				rate := link.Rate(now)
 				queued := int(uint64(max(link.lastDept-now, 0)) * rate / 8 / uint64(time.Second))
 				ev := event{seq: f.seq, sent: now}
@@ -169,6 +192,14 @@ func Run(link *Link, flows []*Flow, phases []time.Duration) Result {
 						f.delivered[ph] += WireSize
 						f.delays[ph] = append(f.delays[ph], dept-created)
 					}
+				}
+				if f.batched != nil {
+					// lost packets are never reported
+					if !ev.lost {
+						f.batched.pending = append(f.batched.pending, ev)
+					}
+					f.seq++
+					continue
 				}
 				i, _ := slices.BinarySearchFunc(f.events, ev.at, func(e event, t time.Duration) int { return int(e.at - t) })
 				f.events = slices.Insert(f.events, i, ev)

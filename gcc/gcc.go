@@ -28,6 +28,7 @@ const (
 	gccMinCwndPackets                       = 4
 	gccInitialCwndPackets                   = 32 // before the first RTT sample
 	gccCwndRTTs                             = 2
+	gccMaxReportGap                         = 250 * time.Millisecond
 	gccPacerBurstPackets                    = 2
 	gccRateBucket                           = 40 * time.Millisecond // burst allowance above the target rate
 	gccRateBucketFactor                     = 1.15                  // bucket fill rate relative to the target
@@ -132,6 +133,7 @@ type Sender struct {
 	lastSampleSend cca.Time
 	lastAckTime    cca.Time
 	hasAck         bool
+	reportGap      time.Duration // smoothed time between RTT samples
 	acked          rateWindow
 	bucketLimited  cca.Time // last time the rate bucket blocked sending
 	hasBucketLimit bool
@@ -287,8 +289,13 @@ func (c *Sender) CongestionWindow() int {
 	if rtt == 0 {
 		return gccInitialCwndPackets * c.maxDatagramSize
 	}
-	bdp := int(uint64(c.targetRate()/pacer.BytesPerSecond) * uint64(rtt) / uint64(time.Second))
-	return max(gccCwndRTTs*bdp, gccMinCwndPackets*c.maxDatagramSize)
+	span := gccCwndRTTs * rtt
+	if c.useArrival {
+		// packets stay in flight until the next report
+		span += c.reportGap
+	}
+	cwnd := int(uint64(c.targetRate()/pacer.BytesPerSecond) * uint64(span) / uint64(time.Second))
+	return max(cwnd, gccMinCwndPackets*c.maxDatagramSize)
 }
 
 func (c *Sender) OnPacketAcked(p cca.AckedPacket, _ int) {
@@ -311,6 +318,9 @@ func (c *Sender) OnPacketAcked(p cca.AckedPacket, _ int) {
 }
 
 func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
+	if c.hasAck {
+		c.reportGap += (min(ackTime.Sub(c.lastAckTime), gccMaxReportGap) - c.reportGap) / 8
+	}
 	c.lastAckTime = ackTime
 	c.hasAck = true
 	c.lastSampleSend = sendTime
