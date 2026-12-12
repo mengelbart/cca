@@ -12,15 +12,33 @@ import (
 
 func newGCC(cfg cca.Config) cca.Controller { return New(cfg) }
 
-func TestSimCrossTraffic(t *testing.T) {
-	for _, bdps := range []int{1, 10} {
-		t.Run(fmt.Sprintf("%d BDP", bdps), func(t *testing.T) { testSimCrossTraffic(t, bdps) })
+// runModes runs f with RTT samples only and with receive timestamps, for 1 and 10 BDP buffers.
+func runModes(t *testing.T, f func(t *testing.T, bdps int, receiveTS bool)) {
+	for _, receiveTS := range []bool{false, true} {
+		name := "rtt"
+		if receiveTS {
+			name = "receive-ts"
+		}
+		t.Run(name, func(t *testing.T) {
+			for _, bdps := range []int{1, 10} {
+				t.Run(fmt.Sprintf("%d BDP", bdps), func(t *testing.T) { f(t, bdps, receiveTS) })
+			}
+		})
 	}
 }
 
+func newGCCFlow(t *testing.T, receiveTS bool) *sim.Flow {
+	f := sim.NewFlow(newGCC, true)
+	f.ReceiveTimestamps = receiveTS
+	traceGCC(t, f)
+	return f
+}
+
+func TestSimCrossTraffic(t *testing.T) { runModes(t, testSimCrossTraffic) }
+
 // testSimCrossTraffic runs a Reno flow from about 5 to 15 s with different
 // offsets and reports per phase averages.
-func testSimCrossTraffic(t *testing.T, bdps int) {
+func testSimCrossTraffic(t *testing.T, bdps int, receiveTS bool) {
 	const runs = 8
 	var gccRate, renoRate, p95 [5]float64
 	for i := range runs {
@@ -31,8 +49,7 @@ func testSimCrossTraffic(t *testing.T, bdps int) {
 			Buffer: bdps * 6250,
 			OWD:    20 * time.Millisecond,
 		}
-		gcc := sim.NewFlow(newGCC, true)
-		traceGCC(t, gcc)
+		gcc := newGCCFlow(t, receiveTS)
 		reno := sim.NewFlow(sim.NewReno, false)
 		reno.Active = func(t time.Duration) bool { return t >= start && t < stop }
 		res := sim.Run(link, []*sim.Flow{gcc, reno}, []time.Duration{2 * time.Second, start, start + 5*time.Second, stop, stop + 2*time.Second, stop + 5*time.Second})
@@ -53,15 +70,11 @@ func testSimCrossTraffic(t *testing.T, bdps int) {
 	greater(t, gccRate[4], 1.1)
 }
 
-func TestSimStep(t *testing.T) {
-	for _, bdps := range []int{1, 10} {
-		t.Run(fmt.Sprintf("%d BDP", bdps), func(t *testing.T) { testSimStep(t, bdps) })
-	}
-}
+func TestSimStep(t *testing.T) { runModes(t, testSimStep) }
 
 // testSimStep runs 1.25 -> 0.625 -> 1.25 Mbit/s steps with the step up at
 // different offsets and reports per phase averages.
-func testSimStep(t *testing.T, bdps int) {
+func testSimStep(t *testing.T, bdps int, receiveTS bool) {
 	const runs = 10
 	var util, p95 [5]float64
 	for i := range runs {
@@ -77,8 +90,7 @@ func testSimStep(t *testing.T, bdps int) {
 			Buffer: bdps * 6250,
 			OWD:    20 * time.Millisecond,
 		}
-		gcc := sim.NewFlow(newGCC, true)
-		traceGCC(t, gcc)
+		gcc := newGCCFlow(t, receiveTS)
 		res := sim.Run(link, []*sim.Flow{gcc}, []time.Duration{0, 2 * time.Second, down, up, up + 2*time.Second, up + 5*time.Second})
 		if os.Getenv("GCC_TRACE") != "" {
 			t.Logf("run %d: down-up util %.2f, up+0-2 util %.2f", i, res.Rate[0][2]/0.625, res.Rate[0][3]/1.25)
@@ -99,15 +111,11 @@ func testSimStep(t *testing.T, bdps int) {
 	less(t, p95[1], 100.0)
 }
 
-func TestSimBaseRTTStep(t *testing.T) {
-	for _, bdps := range []int{1, 10} {
-		t.Run(fmt.Sprintf("%d BDP", bdps), func(t *testing.T) { testSimBaseRTTStep(t, bdps) })
-	}
-}
+func TestSimBaseRTTStep(t *testing.T) { runModes(t, testSimBaseRTTStep) }
 
 // testSimBaseRTTStep raises the one way delay from 20 to 70 ms at about 5 s
 // and reports per phase averages.
-func testSimBaseRTTStep(t *testing.T, bdps int) {
+func testSimBaseRTTStep(t *testing.T, bdps int, receiveTS bool) {
 	const runs = 8
 	var util, p95 [4]float64
 	for i := range runs {
@@ -122,8 +130,7 @@ func testSimBaseRTTStep(t *testing.T, bdps int) {
 				return 20 * time.Millisecond
 			},
 		}
-		gcc := sim.NewFlow(newGCC, true)
-		traceGCC(t, gcc)
+		gcc := newGCCFlow(t, receiveTS)
 		res := sim.Run(link, []*sim.Flow{gcc}, []time.Duration{2 * time.Second, step, step + 5*time.Second, step + 10*time.Second, step + 15*time.Second})
 		for j := range 4 {
 			util[j] += res.Rate[0][j] / 1.25 / runs

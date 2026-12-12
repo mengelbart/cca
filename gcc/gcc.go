@@ -1,6 +1,7 @@
-// Package gcc implements a sender-side variant of Google Congestion Control
-// that uses RTT samples instead of one-way delay. It keeps its own rate token
-// bucket on top of the pacer.
+// Package gcc implements a sender-side variant of Google Congestion Control.
+// The delay gradient uses receive timestamps when the transport provides them
+// and RTT samples otherwise. It keeps its own rate token bucket on top of the
+// pacer.
 package gcc
 
 import (
@@ -112,12 +113,14 @@ func (w *rateWindow) Rate(now cca.Time) pacer.Bandwidth {
 }
 
 // Sender is a delay-based rate controller modeled after Google Congestion Control
-// (draft-ietf-rmcat-gcc-02), driven by sender-side RTT samples instead of
-// receiver feedback.
+// (draft-ietf-rmcat-gcc-02). The delay gradient uses the receive timestamps in
+// cca.AckedPacket.Arrival once one is reported and RTT samples until then.
+// Queueing delay and standing queue detection always use RTT samples.
 type Sender struct {
 	rttStats        cca.RTTStats
 	pacer           *pacer.Pacer
 	trendline       *trendlineEstimator
+	useArrival      bool // the trendline is fed with receive timestamps
 	maxDatagramSize int
 
 	state          rateControlState
@@ -294,6 +297,17 @@ func (c *Sender) OnPacketAcked(p cca.AckedPacket, _ int) {
 		return
 	}
 	c.acked.Add(c.lastAckTime, p.Size)
+	if p.Arrival.IsZero() {
+		return
+	}
+	if !c.useArrival {
+		c.useArrival = true
+		c.trendline = newTrendlineEstimator()
+	}
+	if c.trendline.OnSample(p.SentAt, p.Arrival, c.lastAckTime) {
+		c.lastSampleSend = p.SentAt
+		c.onDelayDetectorUpdated(c.lastAckTime)
+	}
 }
 
 func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
@@ -304,24 +318,29 @@ func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
 	c.addMinRTT(ackTime, rtt)
 	c.acked.Prune(ackTime)
 	c.maybeUpdateLossRate(ackTime)
-	if c.trendline.OnSample(sendTime, ackTime, rtt) {
-		c.updateDelayRate(ackTime)
-		if c.tracer != nil {
-			queueDelay, ok := c.queueDelay()
-			if !ok {
-				queueDelay = -1
-			}
-			c.tracer.Event(cca.GCCDelayDetectorUpdated{
-				ModifiedTrend: c.trendline.modifiedTrend,
-				Threshold:     c.trendline.threshold,
-				Usage:         c.trendline.Usage().String(),
-				CapacityKbps:  c.capacityAvg,
-				CapacityStd:   c.capacityStdOrZero(),
-				BaseRTT:       c.baseRTT(),
-				QueueDelay:    queueDelay,
-			})
-		}
+	if !c.useArrival && c.trendline.OnSample(sendTime, sendTime.Add(rtt), ackTime) {
+		c.onDelayDetectorUpdated(ackTime)
 	}
+}
+
+func (c *Sender) onDelayDetectorUpdated(now cca.Time) {
+	c.updateDelayRate(now)
+	if c.tracer == nil {
+		return
+	}
+	queueDelay, ok := c.queueDelay()
+	if !ok {
+		queueDelay = -1
+	}
+	c.tracer.Event(cca.GCCDelayDetectorUpdated{
+		ModifiedTrend: c.trendline.modifiedTrend,
+		Threshold:     c.trendline.threshold,
+		Usage:         c.trendline.Usage().String(),
+		CapacityKbps:  c.capacityAvg,
+		CapacityStd:   c.capacityStdOrZero(),
+		BaseRTT:       c.baseRTT(),
+		QueueDelay:    queueDelay,
+	})
 }
 
 func (c *Sender) addRecentRTT(now cca.Time, rtt time.Duration) {

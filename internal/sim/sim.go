@@ -18,11 +18,15 @@ const (
 // Start is the time of the simulation start. It is negative, as with synctest.
 const Start = cca.Time(-time.Hour)
 
+// receiverClockOffset is the offset of the receiver's clock in reported arrival times.
+const receiverClockOffset = 3 * time.Hour
+
 type event struct {
-	at   time.Duration
-	seq  uint64
-	sent time.Duration
-	lost bool
+	at      time.Duration
+	seq     uint64
+	sent    time.Duration
+	arrival time.Duration
+	lost    bool
 }
 
 // Flow is a sender on the link.
@@ -30,7 +34,9 @@ type Flow struct {
 	CC       cca.Controller
 	RTT      *rtt.Estimator
 	AppLimit bool // send at the pacing rate, otherwise bulk
-	Active   func(time.Duration) bool
+	// ReceiveTimestamps reports the arrival time of acked packets.
+	ReceiveTimestamps bool
+	Active            func(time.Duration) bool
 	// Debug is called once per tick, if set.
 	Debug func(now time.Duration)
 
@@ -121,7 +127,11 @@ func Run(link *Link, flows []*Flow, phases []time.Duration) Result {
 				if s, ok := f.CC.(slowStartExiter); ok {
 					s.MaybeExitSlowStart()
 				}
-				f.CC.OnPacketAcked(cca.AckedPacket{Seq: ev.seq, Size: PacketSize, SentAt: Start.Add(ev.sent)}, prior)
+				p := cca.AckedPacket{Seq: ev.seq, Size: PacketSize, SentAt: Start.Add(ev.sent)}
+				if f.ReceiveTimestamps {
+					p.Arrival = Start.Add(ev.arrival + receiverClockOffset)
+				}
+				f.CC.OnPacketAcked(p, prior)
 			}
 			if f.Active != nil && !f.Active(now) {
 				f.lastApp = now
@@ -154,6 +164,7 @@ func Run(link *Link, flows []*Flow, phases []time.Duration) Result {
 					dept := max(link.lastDept, now) + time.Duration(WireSize*8*uint64(time.Second)/rate)
 					link.lastDept = dept
 					ev.at = dept + 2*link.owd(now)
+					ev.arrival = dept + link.owd(now)
 					if ph := phaseOf(now); ph >= 0 {
 						f.delivered[ph] += WireSize
 						f.delays[ph] = append(f.delays[ph], dept-created)
