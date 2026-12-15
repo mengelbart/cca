@@ -43,6 +43,9 @@ type Sender struct {
 	sent     map[uint64]SentPacket
 	byRTP    map[rtpKey]uint64
 
+	arrivalKey    KeyKind
+	hasArrivalKey bool
+
 	largestAcked    uint64
 	hasLargestAcked bool
 
@@ -167,6 +170,7 @@ func (s *Sender) OnFeedback(now cca.Time, fb Feedback) {
 	var acked []cca.AckedPacket
 	var spurious []uint64
 	var largest SentPacket
+	var largestArrival cca.Time
 	ce := false
 	for _, r := range fb.Packets {
 		if !r.Received {
@@ -181,6 +185,7 @@ func (s *Sender) OnFeedback(now cca.Time, fb Feedback) {
 			acked = append(acked, cca.AckedPacket{Seq: p.Seq, Size: p.Size, SentAt: p.SentAt, Arrival: r.Arrival})
 			if len(acked) == 1 || p.Seq > largest.Seq {
 				largest = p
+				largestArrival = r.Arrival
 			}
 			ce = ce || r.ECN == CE
 		} else if p, ok := s.lost[seq]; ok {
@@ -195,7 +200,19 @@ func (s *Sender) OnFeedback(now cca.Time, fb Feedback) {
 		s.largestAcked, s.hasLargestAcked = largest.Seq, true
 		if d := now.Sub(largest.SentAt); d > 0 {
 			s.rtt.UpdateRTT(d, 0)
-			s.cc.OnRTTSample(largest.SentAt, now, s.rtt.LatestRTT())
+			sample := s.rtt.LatestRTT()
+			if cc, ok := s.cc.(cca.ArrivalRTTSampler); ok && !largestArrival.IsZero() {
+				// TWCC and CCFB timestamps have independent epochs.
+				if s.hasArrivalKey && s.arrivalKey != fb.Key {
+					if resetter, ok := cc.(interface{ ResetArrivalClock() }); ok {
+						resetter.ResetArrivalClock()
+					}
+				}
+				s.arrivalKey, s.hasArrivalKey = fb.Key, true
+				cc.OnRTTSampleWithArrival(largest.SentAt, now, sample, largestArrival)
+			} else {
+				s.cc.OnRTTSample(largest.SentAt, now, sample)
+			}
 		}
 	}
 	if ce {

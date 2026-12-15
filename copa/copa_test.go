@@ -5,6 +5,8 @@ import (
 	"time"
 
 	"github.com/mengelbart/cca"
+	"github.com/mengelbart/cca/rtpcc"
+	"github.com/mengelbart/cca/rtt"
 )
 
 func TestWindowedMin(t *testing.T) {
@@ -24,5 +26,100 @@ func TestWindowedMin(t *testing.T) {
 		if got := w.Get(now.Add(c.at), c.window); got != c.want {
 			t.Fatalf("Get(+%v, %v): want %v, got %v", c.at, c.window, c.want, got)
 		}
+	}
+}
+
+func TestBatchedFeedbackQueueDelay(t *testing.T) {
+	const ms = time.Millisecond
+	for _, tc := range []struct {
+		name        string
+		baseRTT     time.Duration
+		wantTransit bool
+	}{
+		{name: "short RTT", baseRTT: 5 * ms, wantTransit: true},
+		{name: "longer RTT", baseRTT: 40 * ms},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			estimator := rtt.NewEstimator()
+			c := New(cca.Config{RTT: estimator, MaxDatagramSize: 1200})
+			c.cwnd = 12 * 1200
+			sample := func(ackTime cca.Time, rtt, transit time.Duration) {
+				sentAt := ackTime.Add(-rtt)
+				estimator.UpdateRTT(rtt, 0)
+				c.OnRTTSampleWithArrival(sentAt, ackTime, rtt, sentAt.Add(-time.Hour+transit))
+			}
+			sample(cca.Time(100*ms), tc.baseRTT, tc.baseRTT)
+			sample(cca.Time(200*ms), tc.baseRTT+70*ms, tc.baseRTT)
+			if got := c.useTransitDelay(); got != tc.wantTransit {
+				t.Fatalf("use transit delay = %t, want %t", got, tc.wantTransit)
+			}
+			if got := c.targetExceeded(); got == tc.wantTransit {
+				t.Fatalf("target exceeded with feedback hold alone = %t, want %t", got, !tc.wantTransit)
+			}
+			if tc.wantTransit {
+				sample(cca.Time(300*ms), tc.baseRTT+70*ms, tc.baseRTT+40*ms)
+				if got := c.queueDelay(); got != 40*ms {
+					t.Fatalf("queue delay = %v, want 40ms", got)
+				}
+				if !c.targetExceeded() {
+					t.Fatal("target should be exceeded when forward queue grows")
+				}
+				c.OnRTTSample(cca.Time(325*ms), cca.Time(400*ms), 75*ms)
+				if c.useTransitDelay() {
+					t.Fatal("used a stale transit signal after a sample without an arrival timestamp")
+				}
+			}
+		})
+	}
+}
+
+func TestFeedbackClockChange(t *testing.T) {
+	const ms = time.Millisecond
+	var c *Sender
+	s := rtpcc.NewSender(func(cfg cca.Config) cca.Controller {
+		c = New(cfg)
+		return c
+	}, 1200, nil)
+	report := func(i uint16, key rtpcc.KeyKind, offset time.Duration) {
+		sent := cca.Time(time.Duration(i) * 100 * ms)
+		s.OnSent(sent, 1, i, 1200)
+		s.OnFeedback(sent.Add(5*ms), rtpcc.Feedback{
+			Key:     key,
+			Packets: []rtpcc.PacketResult{{SSRC: 1, Seq: i, Received: true, Arrival: sent.Add(offset)}},
+		})
+	}
+	report(0, rtpcc.KeyTransportSeq, -time.Hour)
+	report(1, rtpcc.KeyTransportSeq, -time.Hour)
+	c.exitSlowStart()
+	c.enterCompetitiveMode(c.lastAckTime, "test")
+	c.startDrainProbe(c.lastAckTime, false)
+	report(2, rtpcc.KeyRTPSeq, time.Hour)
+	if c.probing || c.competitive {
+		t.Fatal("empty queue should end the probe using RTT after a clock change")
+	}
+	report(3, rtpcc.KeyRTPSeq, time.Hour)
+	if !c.useTransitDelay() || c.queueDelay() != 0 {
+		t.Fatalf("after clock change: transit = %t, queue = %v", c.useTransitDelay(), c.queueDelay())
+	}
+}
+
+func TestCompetitiveTransitAfterMinRTTExpires(t *testing.T) {
+	const ms = time.Millisecond
+	estimator := rtt.NewEstimator()
+	c := New(cca.Config{RTT: estimator, MaxDatagramSize: 1200})
+	sample := func(now cca.Time, rtt, transit time.Duration) {
+		sent := now.Add(-rtt)
+		estimator.UpdateRTT(rtt, 0)
+		c.OnRTTSampleWithArrival(sent, now, rtt, sent.Add(transit))
+	}
+	sample(0, 5*ms, 2*ms)
+	c.exitSlowStart()
+	c.cwnd = 100 * 1200
+	c.enterCompetitiveMode(0, "test")
+	for elapsed := 100 * ms; elapsed <= copaMinRTTWindow+100*ms; elapsed += 100 * ms {
+		sample(cca.Time(elapsed), 45*ms, 32*ms)
+	}
+	if !c.competitive || !c.useTransitDelay() || c.queueDelay() != 30*ms {
+		t.Fatalf("competitive = %t, transit = %t, queue = %v", c.competitive, c.useTransitDelay(), c.queueDelay())
 	}
 }

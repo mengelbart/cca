@@ -63,6 +63,38 @@ func TestFeedbackTWCC(t *testing.T) {
 	}
 }
 
+type arrivalSampler struct {
+	fakeController
+	arrival        cca.Time
+	arrivalSamples int
+}
+
+func (c *arrivalSampler) OnRTTSampleWithArrival(sentAt, now cca.Time, rtt time.Duration, arrival cca.Time) {
+	c.arrival = arrival
+	c.arrivalSamples++
+	c.OnRTTSample(sentAt, now, rtt)
+}
+
+func TestFeedbackRTTSampleArrival(t *testing.T) {
+	cc := &arrivalSampler{}
+	s := NewSender(func(cca.Config) cca.Controller { return cc }, 1200, nil)
+	s.OnSent(at(0), 1, 0, 1000)
+	s.OnSent(at(10*ms), 1, 1, 1000)
+	s.OnFeedback(at(50*ms), twcc(recv(1, time.Second), recv(0, time.Second-10*ms)))
+	if cc.arrival != at(time.Second) {
+		t.Fatalf("sample arrival = %v, want arrival of largest newly acked packet", cc.arrival)
+	}
+	if want := (rttSample{at(10 * ms), at(50 * ms), 40 * ms}); cc.rttSamples[0] != want {
+		t.Fatalf("RTT sample = %+v, want %+v", cc.rttSamples[0], want)
+	}
+
+	s.OnSent(at(60*ms), 1, 2, 1000)
+	s.OnFeedback(at(110*ms), twcc(recv(2, 0)))
+	if cc.arrivalSamples != 1 || len(cc.rttSamples) != 2 {
+		t.Fatalf("sample without arrival: %d arrival samples, RTT samples %v", cc.arrivalSamples, cc.rttSamples)
+	}
+}
+
 func TestFeedbackCCFB(t *testing.T) {
 	s, cc := newTestSender()
 	s.OnSent(at(-100*ms), 3, 0, 100)
