@@ -33,6 +33,7 @@ const (
 	copaMaxModeWindow     = time.Second
 	copaEmptyPackets      = 4 // in default mode, a queue of this many packets counts as nearly empty
 	copaRateAlpha         = 0.125
+	copaBatchedRTTs       = 3 // use receive timestamps when a report spans several path round trips
 	copaProbeEmptyPackets = 2
 	copaProbeDrain        = 0.8 // probe window relative to the window without a standing queue
 	copaMaxInvDeltaSS     = 32  // 1/delta grows additively above this
@@ -92,6 +93,39 @@ func (w *windowedMin) Get(now cca.Time, window time.Duration) time.Duration {
 	return w.samples[0].rtt
 }
 
+type transitDelay struct {
+	min, standing, recentMin, recentMax windowedMin
+	reportInterval                      time.Duration
+	lastSample                          cca.Time
+	hasSample                           bool
+	currentSample                       bool
+	competitiveMin                      time.Duration
+	hasCompetitiveMin                   bool
+}
+
+func (d *transitDelay) add(now cca.Time, sample, standingWindow time.Duration) {
+	if d.currentSample {
+		interval := now.Sub(d.lastSample)
+		if interval > 0 {
+			if d.reportInterval == 0 {
+				d.reportInterval = interval
+			} else {
+				d.reportInterval += (interval - d.reportInterval) / 8
+			}
+		}
+	}
+	d.lastSample, d.hasSample, d.currentSample = now, true, true
+	d.min.Add(now, sample)
+	d.standing.Add(now, sample)
+	d.recentMin.Add(now, sample)
+	d.recentMax.Add(now, sample)
+	// Expire samples even while Copa uses RTT for its queue estimate.
+	d.min.Get(now, copaMinRTTWindow)
+	d.standing.Get(now, standingWindow)
+	d.recentMin.Get(now, copaMaxModeWindow)
+	d.recentMax.Get(now, copaMaxModeWindow)
+}
+
 // Sender implements Copa (Arun and Balakrishnan, NSDI 2018): the window moves
 // towards a target rate of 1/(delta * queueing delay), with the queueing delay
 // estimated as RTTstanding - RTTmin. Competitive mode, where 1/delta follows AIMD,
@@ -114,6 +148,7 @@ type Sender struct {
 	avgRate     float64 // EWMA of cwnd/srtt in bytes/s, updated once per RTT
 	lastAckTime cca.Time
 	hasAck      bool
+	transit     transitDelay
 	// With receive timestamps, acks arrive in periodic reports: the send times
 	// of the packets acked at lastAckTime and the smoothed time they span.
 	firstSent, lastSent cca.Time
@@ -136,6 +171,10 @@ type Sender struct {
 	probeSavedCwnd        int
 	probeStartStanding    time.Duration
 	probeMinRTT           time.Duration // of packets sent during the probe
+	probeUsesTransit      bool
+	probeStartTransit     time.Duration
+	probeMinTransit       time.Duration
+	hasProbeMinTransit    bool
 
 	ackedSinceCheck int
 	deliveryRate    float64     // EWMA of the acked rate per RTT, bytes/s
@@ -175,6 +214,7 @@ func New(cfg cca.Config) *Sender {
 		velocity:        1,
 		invDelta:        copaDefaultInvDelta,
 		recentMax:       windowedMin{max: true},
+		transit:         transitDelay{recentMax: windowedMin{max: true}},
 		capacityMax:     windowedMin{max: true},
 		tracer:          cfg.Tracer,
 	}
@@ -199,6 +239,34 @@ func (c *Sender) rttMin() time.Duration {
 		m = min(m, c.competitiveMinRTT)
 	}
 	return m
+}
+
+func (c *Sender) useTransitDelay() bool {
+	if !c.transit.currentSample {
+		return false
+	}
+	// Most of the time the raw RTT is a useful queue signal. On short paths
+	// with sparse reports, variation in receiver hold time can dominate it.
+	return c.transit.reportInterval > copaBatchedRTTs*c.rttMin()
+}
+
+func (c *Sender) minTransit() time.Duration {
+	minimum := c.transit.min.Get(c.lastAckTime, copaMinRTTWindow)
+	if c.competitive && c.transit.hasCompetitiveMin {
+		minimum = min(minimum, c.transit.competitiveMin)
+	}
+	return minimum
+}
+
+func (c *Sender) standingTransit() time.Duration {
+	return c.transit.standing.Get(c.lastAckTime, c.rttStats.SmoothedRTT()/2)
+}
+
+func (c *Sender) queueDelay() time.Duration {
+	if c.useTransitDelay() {
+		return c.standingTransit() - c.minTransit()
+	}
+	return c.rttStanding() - c.rttMin()
 }
 
 // loopTime returns how long a packet stays in flight at an RTT of rtt. An RTT
@@ -241,6 +309,23 @@ func (c *Sender) CanSend(bytesInFlight int) bool { return bytesInFlight < c.cwnd
 func (c *Sender) CongestionWindow() int { return c.cwnd }
 
 func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
+	c.onRTTSample(sendTime, ackTime, rtt, 0)
+}
+
+// ResetArrivalClock discards transit samples and uses RTT for any active probe.
+func (c *Sender) ResetArrivalClock() {
+	c.transit = transitDelay{recentMax: windowedMin{max: true}}
+	c.probeUsesTransit = false
+	c.hasProbeMinTransit = false
+}
+
+// OnRTTSampleWithArrival lets Copa estimate forward queueing from the
+// variation in packet transit time. The clocks can have different origins.
+func (c *Sender) OnRTTSampleWithArrival(sendTime, ackTime cca.Time, rtt time.Duration, arrival cca.Time) {
+	c.onRTTSample(sendTime, ackTime, rtt, arrival)
+}
+
+func (c *Sender) onRTTSample(sendTime, ackTime cca.Time, rtt time.Duration, arrival cca.Time) {
 	if c.hasSent {
 		c.reportSpan += (c.lastSent.Sub(c.firstSent) - c.reportSpan) / 8
 		c.hasSent = false
@@ -251,8 +336,17 @@ func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
 	c.standingRTT.Add(ackTime, rtt)
 	c.recentMin.Add(ackTime, rtt)
 	c.recentMax.Add(ackTime, rtt)
+	var transit time.Duration
+	if !arrival.IsZero() {
+		// The unknown clock offset cancels when comparing transit samples.
+		transit = arrival.Sub(sendTime)
+		c.transit.add(ackTime, transit, c.rttStats.SmoothedRTT()/2)
+	} else {
+		c.transit.currentSample = false
+		c.transit.reportInterval = 0
+	}
 	if c.probing {
-		c.updateDrainProbe(sendTime, ackTime, rtt)
+		c.updateDrainProbe(sendTime, ackTime, rtt, transit, !arrival.IsZero())
 	}
 	c.maybeUpdateVelocity(ackTime)
 }
@@ -260,13 +354,12 @@ func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
 // targetExceeded reports whether cwnd / loopTime(rttStanding) exceeds
 // 1 / (delta * queueing delay).
 func (c *Sender) targetExceeded() bool {
-	standing := c.rttStanding()
-	dq := standing - c.rttMin()
+	dq := c.queueDelay()
 	if dq <= 0 {
 		return false
 	}
 	pkts := float64(c.cwnd) / float64(c.maxDatagramSize)
-	return pkts*dq.Seconds() > c.invDelta*c.loopTime(standing).Seconds()
+	return pkts*dq.Seconds() > c.invDelta*c.loopTime(c.rttStanding()).Seconds()
 }
 
 func (c *Sender) OnPacketAcked(p cca.AckedPacket, priorInFlight int) {
@@ -456,18 +549,20 @@ func (c *Sender) foreignQueue() bool {
 	if c.capacityEstimate() == 0 {
 		return false
 	}
-	dq := c.rttStanding() - c.rttMin()
+	dq := c.queueDelay()
 	queue := dq.Seconds() * c.capacityEstimate()
 	return queue > float64(copaForeignQueue*c.cwnd+copaEmptyPackets*c.maxDatagramSize)
 }
 
 func (c *Sender) enterCompetitiveMode(now cca.Time, trigger string) {
 	c.competitiveMinRTT = c.rttMin()
+	c.transit.competitiveMin = c.minTransit()
+	c.transit.hasCompetitiveMin = c.transit.hasSample
 	c.competitive = true
 	c.invDeltaSS = true
 	// a fair share of the queue is half of it
 	if capacity := c.capacityEstimate(); capacity > 0 {
-		queuePkts := (c.rttStanding() - c.rttMin()).Seconds() * capacity / float64(c.maxDatagramSize)
+		queuePkts := c.queueDelay().Seconds() * capacity / float64(c.maxDatagramSize)
 		c.invDelta = min(max(queuePkts/2, copaDefaultInvDelta), copaMaxInvDeltaSS)
 		// start at half of the path's BDP including the queue
 		c.cwnd = max(c.cwnd, int(capacity*c.loopTime(c.rttStanding()).Seconds()/2))
@@ -485,6 +580,9 @@ func (c *Sender) startDrainProbe(now cca.Time, early bool) {
 	c.probeSavedCwnd = c.cwnd
 	c.probeStartStanding = c.rttStanding()
 	c.probeMinRTT = 0
+	c.probeUsesTransit = c.useTransitDelay()
+	c.probeStartTransit = c.standingTransit()
+	c.hasProbeMinTransit = false
 	// without a competitor, this window drains the queue
 	drain := copaProbeDrain * c.loopTime(c.rttMin()).Seconds() / c.loopTime(c.probeStartStanding).Seconds()
 	c.cwnd = max(int(drain*float64(c.cwnd)), copaMinCwndPkts*c.maxDatagramSize)
@@ -498,7 +596,7 @@ func (c *Sender) startDrainProbe(now cca.Time, early bool) {
 // updateDrainProbe runs for every RTT sample during a drain probe. The first packet
 // sent at least the probe start's queueing delay after the probe start decides:
 // if the queue was nearly empty, the competitor left.
-func (c *Sender) updateDrainProbe(sendTime, now cca.Time, rtt time.Duration) {
+func (c *Sender) updateDrainProbe(sendTime, now cca.Time, rtt, transit time.Duration, hasTransit bool) {
 	if sendTime.Before(c.probeStart) {
 		return
 	}
@@ -507,6 +605,16 @@ func (c *Sender) updateDrainProbe(sendTime, now cca.Time, rtt time.Duration) {
 	}
 	minRTT := c.rttMin()
 	dq := c.probeStartStanding - minRTT
+	probeDelay := c.probeMinRTT - minRTT
+	if c.probeUsesTransit && hasTransit {
+		if !c.hasProbeMinTransit || transit < c.probeMinTransit {
+			c.probeMinTransit = transit
+			c.hasProbeMinTransit = true
+		}
+		minTransit := c.minTransit()
+		dq = c.probeStartTransit - minTransit
+		probeDelay = c.probeMinTransit - minTransit
+	}
 	if sendTime.Sub(c.probeStart) < dq {
 		return
 	}
@@ -518,7 +626,7 @@ func (c *Sender) updateDrainProbe(sendTime, now cca.Time, rtt time.Duration) {
 	c.probing = false
 	c.lastProbe = now
 	c.hasLastProbe = true
-	if c.probeMinRTT-minRTT <= threshold {
+	if probeDelay <= threshold {
 		c.enterDefaultMode(now, "drain_probe")
 		// the probe window already has no standing queue
 		c.cwnd = max(c.cwnd, int(rate*c.loopTime(minRTT).Seconds()))
@@ -562,6 +670,11 @@ func (c *Sender) nearlyEmpty(now cca.Time, window, floor time.Duration) bool {
 	minRTT := c.rttMin()
 	recentMin := c.recentMin.Get(now, window)
 	recentMax := c.recentMax.Get(now, window)
+	if c.useTransitDelay() {
+		minRTT = c.minTransit()
+		recentMin = c.transit.recentMin.Get(now, window)
+		recentMax = c.transit.recentMax.Get(now, window)
+	}
 	threshold := max(time.Duration(copaNearlyEmpty*float64(recentMax-minRTT)), floor)
 	return recentMin-minRTT <= threshold
 }

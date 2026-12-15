@@ -72,6 +72,14 @@ type Controller interface {
 	OnPacketAcked(p AckedPacket, priorInFlight int)
 }
 
+// ArrivalRTTSampler optionally accepts the receiver's arrival timestamp for
+// the same packet used to sample RTT. Transports use it in place of
+// Controller.OnRTTSample when they have that timestamp. RTT, including any
+// feedback delay, uses the sender's clock. Arrival uses the receiver's clock.
+type ArrivalRTTSampler interface {
+	OnRTTSampleWithArrival(sentAt, now Time, rtt time.Duration, arrival Time)
+}
+
 // Config configures a controller.
 type Config struct {
 	RTT             RTTStats
