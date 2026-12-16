@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/mengelbart/cca"
+	"github.com/mengelbart/cca/pacer"
 	"github.com/mengelbart/cca/rtpcc"
 	"github.com/mengelbart/cca/rtt"
 )
@@ -121,5 +122,61 @@ func TestCompetitiveTransitAfterMinRTTExpires(t *testing.T) {
 	}
 	if !c.competitive || !c.useTransitDelay() || c.queueDelay() != 30*ms {
 		t.Fatalf("competitive = %t, transit = %t, queue = %v", c.competitive, c.useTransitDelay(), c.queueDelay())
+	}
+}
+
+func TestLargeReportPacing(t *testing.T) {
+	const ms = time.Millisecond
+	const packet = 1200
+	estimator := rtt.NewEstimator()
+	c := New(cca.Config{RTT: estimator, MaxDatagramSize: packet})
+	c.cwnd = 100 * packet
+	c.reportSpan = 60 * ms
+	var now cca.Time
+	report := func(delay time.Duration, packets int) {
+		now = now.Add(100 * ms)
+		sent := now.Add(-delay)
+		c.ackedSinceCheck = packets * packet
+		estimator.UpdateRTT(delay, 0)
+		c.OnRTTSampleWithArrival(sent, now, delay, sent.Add(ms))
+	}
+	report(18*ms, 0)
+	report(18*ms, 10)
+	if !c.useTransitDelay() || c.pacerRate() != copaPacingFactor*c.rate() {
+		t.Fatal("small report changed packet pacing")
+	}
+	report(18*ms, 120)
+	if got, want := c.pacerRate(), pacer.BandwidthFromDelta(115*packet, 100*ms); got != want {
+		t.Fatalf("pacer rate = %d, want %d", got, want)
+	}
+	for elapsed := time.Duration(0); elapsed <= copaMinRTTWindow; elapsed += 100 * ms {
+		report(45*ms, 24)
+	}
+	if c.rttMin() != 45*ms || !c.useTransitDelay() || c.queueDelay() != 0 {
+		t.Fatalf("after minimum expired, min RTT = %v, transit = %t, queue = %v", c.rttMin(), c.useTransitDelay(), c.queueDelay())
+	}
+	if got, want := c.pacerRate(), pacer.BandwidthFromDelta(115*packet, 105*ms); got != want {
+		t.Fatalf("pacer rate = %d, want %d", got, want)
+	}
+	for range 5 {
+		report(18*ms, 5)
+	}
+	if c.pacerRate() != copaPacingFactor*c.rate() {
+		t.Fatal("pacer stayed limited after reports shrank")
+	}
+}
+
+func TestBatchPacingAfterIdle(t *testing.T) {
+	estimator := rtt.NewEstimator()
+	c := New(cca.Config{RTT: estimator, MaxDatagramSize: 1200})
+	estimator.UpdateRTT(10*time.Millisecond, 0)
+	c.transit.spreadWindow = true
+	c.transit.reportInterval = time.Minute
+	if got, want := c.pacerRate(), pacer.BandwidthFromDelta(c.cwnd*115/100, 20*time.Millisecond); got != want {
+		t.Fatalf("pacer rate after idle = %d, want %d", got, want)
+	}
+	c.OnRTTSample(0, cca.Time(time.Millisecond), time.Millisecond)
+	if c.pacerRate() != copaPacingFactor*c.rate() {
+		t.Fatal("missing timestamp left pacing limited")
 	}
 }
