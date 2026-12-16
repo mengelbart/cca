@@ -15,6 +15,8 @@ const (
 	copaMinCwndPkts       = 2
 	copaPacingFactor      = 2
 	copaPacerBurstPackets = 2
+	copaLargeReportPkts   = 32  // full-sized packets per report
+	copaBatchPacingPct    = 115 // headroom to drain the sender queue
 	copaMinRTTWindow      = 10 * time.Second
 	copaVelocityRTTs      = 3 // same direction for this many RTTs before the velocity doubles
 	copaMaxVelocity       = 8
@@ -99,6 +101,7 @@ type transitDelay struct {
 	lastSample                          cca.Time
 	hasSample                           bool
 	currentSample                       bool
+	spreadWindow                        bool
 	competitiveMin                      time.Duration
 	hasCompetitiveMin                   bool
 }
@@ -245,8 +248,10 @@ func (c *Sender) useTransitDelay() bool {
 	if !c.transit.currentSample {
 		return false
 	}
-	// Most of the time the raw RTT is a useful queue signal. On short paths
-	// with sparse reports, variation in receiver hold time can dominate it.
+	// Keep using transit while spreading a window, even if a low RTT sample expires.
+	if c.transit.spreadWindow {
+		return c.transit.reportInterval > c.rttMin()
+	}
 	return c.transit.reportInterval > copaBatchedRTTs*c.rttMin()
 }
 
@@ -288,7 +293,19 @@ func (c *Sender) rate() pacer.Bandwidth {
 	return pacer.BandwidthFromDelta(c.cwnd, rtt)
 }
 
-func (c *Sender) pacerRate() pacer.Bandwidth { return copaPacingFactor * c.rate() }
+func (c *Sender) pacerRate() pacer.Bandwidth {
+	rate := copaPacingFactor * c.rate()
+	if !c.transit.spreadWindow {
+		return rate
+	}
+	loop := c.loopTime(c.rttStanding())
+	if loop <= 0 {
+		return rate
+	}
+	// Bound the effect of idle gaps on the estimated report interval.
+	period := max(loop, min(c.transit.reportInterval, 2*loop))
+	return min(rate, pacer.BandwidthFromDelta(c.cwnd*copaBatchPacingPct/100, period))
+}
 
 func (c *Sender) TimeUntilSend() (cca.Time, bool) { return c.pacer.TimeUntilSend(c.pacerRate()) }
 
@@ -349,6 +366,13 @@ func (c *Sender) onRTTSample(sendTime, ackTime cca.Time, rtt time.Duration, arri
 		c.updateDrainProbe(sendTime, ackTime, rtt, transit, !arrival.IsZero())
 	}
 	c.maybeUpdateVelocity(ackTime)
+
+	// Spread large batches until the estimated bytes per report fall below half the threshold.
+	threshold := copaLargeReportPkts * c.maxDatagramSize
+	if c.transit.spreadWindow {
+		threshold /= 2
+	}
+	c.transit.spreadWindow = c.useTransitDelay() && c.deliveryRate*c.transit.reportInterval.Seconds() > float64(threshold)
 }
 
 // targetExceeded reports whether cwnd / loopTime(rttStanding) exceeds
