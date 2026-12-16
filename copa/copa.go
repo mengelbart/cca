@@ -31,7 +31,7 @@ const (
 	copaDeliveryAlpha     = 0.25
 	copaCapacityWindow    = 5 * time.Second
 	copaNoReentry         = 3 * time.Second // after leaving competitive mode, only a foreign queue re-enters it
-	copaModeRTTs          = 5               // the queue nearly empties within this many RTTs in default mode
+	copaModeRTTs          = 5               // RTTs or large report intervals in the queue history
 	copaMaxModeWindow     = time.Second
 	copaEmptyPackets      = 4 // in default mode, a queue of this many packets counts as nearly empty
 	copaRateAlpha         = 0.125
@@ -471,9 +471,9 @@ func (c *Sender) maybeUpdateVelocity(now cca.Time) {
 	}
 }
 
-// updateMode runs once per RTT. Competitive mode is entered when the queue didn't
-// nearly empty within the last copaModeRTTs RTTs, or when the queue is much larger
-// than our window. In competitive mode, 1/delta doubles per RTT until the first
+// updateMode enters competitive mode when the queue stays above the nearly
+// empty threshold or grows much larger than our window.
+// In competitive mode, 1/delta doubles per RTT until the first
 // loss, then grows additively and shrinks on loss. Drain probes check whether the
 // competitor left.
 func (c *Sender) updateMode(now cca.Time, dt time.Duration) {
@@ -526,7 +526,12 @@ func (c *Sender) updateMode(now cca.Time, dt time.Duration) {
 			return
 		}
 	}
-	window := min(copaModeRTTs*srtt, copaMaxModeWindow)
+	// With large batches the queue is sampled only once per report.
+	period := srtt
+	if c.transit.spreadWindow {
+		period = max(period, c.transit.reportInterval)
+	}
+	window := min(copaModeRTTs*period, copaMaxModeWindow)
 	if now.Sub(c.modeSince) < window {
 		return
 	}
