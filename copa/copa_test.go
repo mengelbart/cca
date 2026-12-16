@@ -180,3 +180,32 @@ func TestBatchPacingAfterIdle(t *testing.T) {
 		t.Fatal("missing timestamp left pacing limited")
 	}
 }
+
+func TestLargeReportCompetitiveMode(t *testing.T) {
+	const interval = 100 * time.Millisecond
+	const delay = 5 * time.Millisecond
+	estimator := rtt.NewEstimator()
+	c := New(cca.Config{RTT: estimator, MaxDatagramSize: 1200})
+	c.slowStart = false
+	c.cwnd = 100 * 1200
+	var now cca.Time
+	report := func(queue time.Duration) {
+		now = now.Add(interval)
+		sent := now.Add(-delay)
+		estimator.UpdateRTT(delay, 0)
+		c.ackedSinceCheck = c.cwnd
+		c.OnRTTSampleWithArrival(sent, now, delay, sent.Add(time.Millisecond+queue))
+	}
+	report(0)
+	report(0)
+	for i := 1; i <= copaModeRTTs; i++ {
+		report(3 * time.Millisecond)
+		if c.competitive {
+			t.Fatalf("entered competitive mode with an empty queue %d reports ago", i)
+		}
+	}
+	report(3 * time.Millisecond)
+	if !c.competitive {
+		t.Fatal("persistent queue did not trigger competitive mode")
+	}
+}
