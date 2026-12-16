@@ -203,10 +203,67 @@ func TestBacklogSendRateBounded(t *testing.T) {
 		if !ok || !next.After(now) {
 			t.Fatalf("no pacing delay: %v, %v", next, ok)
 		}
+		if now.Sub(testStart) >= 2*gccBacklogMinDuration {
+			eq(t, gccRateBucketFactor, c.sendScale(now))
+		}
 		now = next
 	}
 	bucket := int(float64(target) / 8 * gccRateBucket.Seconds())
 	inDelta(t, gccRateBucketFactor*float64(target)/8, float64(sent-bucket), 2*1200)
+	eq(t, 1.0, c.sendScale(now.Add(2*gccBacklogGrace)))
+}
+
+func TestBacklogDetectedWithLateWakeups(t *testing.T) {
+	c, _ := newTestSender()
+	now := testStart
+	var seq uint64
+	for now.Sub(testStart) < time.Second {
+		if c.HasPacingBudget(now) {
+			c.OnPacketSent(now, seq, 1200, true)
+			seq++
+			continue
+		}
+		if now.Sub(testStart) >= 2*gccBacklogMinDuration {
+			eq(t, gccRateBucketFactor, c.sendScale(now))
+		}
+		next, _ := c.TimeUntilSend()
+		now = next.Add(5 * time.Millisecond)
+	}
+}
+
+func TestBacklogDetectedDuringOneLongWait(t *testing.T) {
+	c, _ := newTestSender()
+	c.delayRate = gccMinRate
+	for seq := range uint64(3) {
+		c.OnPacketSent(testStart, seq, 1200, true)
+	}
+	if c.HasPacingBudget(testStart) {
+		t.Fatal("rate bucket not exhausted")
+	}
+	eq(t, gccRateBucketFactor, c.sendScale(testStart.Add(gccBacklogMinDuration)))
+}
+
+func TestFrameBurstsDoNotCountAsBacklog(t *testing.T) {
+	c, _ := newTestSender()
+	var seq uint64
+	for frame := range 6 {
+		now := testStart.Add(time.Duration(frame) * 75 * time.Millisecond)
+		for range 8 {
+			for !c.HasPacingBudget(now) {
+				eq(t, 1.0, c.sendScale(now))
+				next, ok := c.TimeUntilSend()
+				if !ok || !next.After(now) {
+					t.Fatalf("no pacing delay: %v, %v", next, ok)
+				}
+				now = next
+			}
+			c.OnPacketSent(now, seq, 1200, true)
+			seq++
+		}
+	}
+	if !c.hasBucketLimit {
+		t.Fatal("frame bursts never exhausted the rate bucket")
+	}
 }
 
 func TestPacingInvariant(t *testing.T) {

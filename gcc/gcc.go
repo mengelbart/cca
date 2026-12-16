@@ -35,7 +35,8 @@ const (
 	gccStandingQueueMin                     = 25 * time.Millisecond
 	gccRampSkipOnReset                      = 1500 * time.Millisecond
 	gccRampSkipOnProbe                      = 2 * time.Second
-	gccBacklogTimeout                       = 100 * time.Millisecond
+	gccBacklogMinDuration                   = 50 * time.Millisecond
+	gccBacklogGrace                         = 10 * time.Millisecond  // a backlog ends this long after the bucket's deficit clears
 	gccBandApproach                         = 500 * time.Millisecond // time constant for refilling up to a known capacity
 	gccBandProbe                            = 500 * time.Millisecond // probe for more capacity after this long near the estimate without congestion
 	gccEmptyQueue                           = 10 * time.Millisecond  // network queue considered empty below this
@@ -135,8 +136,6 @@ type Sender struct {
 	hasAck         bool
 	reportGap      time.Duration // smoothed time between RTT samples
 	acked          rateWindow
-	bucketLimited  cca.Time // last time the rate bucket blocked sending
-	hasBucketLimit bool
 	capacityAvg    float64 // kbit/s, -1 if unknown
 	capacityVar    float64
 	lossCount      int
@@ -146,9 +145,12 @@ type Sender struct {
 
 	// Token bucket filled at the target rate. It bounds the sustained send rate,
 	// while the pacer at gccPacingFactor spreads short bursts.
-	rateBudget     float64 // bytes, negative when in deficit
-	rateBudgetTime cca.Time
-	hasRateBudget  bool
+	rateBudget         float64 // bytes, negative when in deficit
+	rateBudgetTime     cca.Time
+	hasRateBudget      bool
+	bucketLimitedSince cca.Time
+	bucketLimitedUntil cca.Time
+	hasBucketLimit     bool
 
 	recentRTTs   []rttSample
 	minRTTs      []rttSample // increasing in time and rtt, minimum within gccMinRTTWindow first
@@ -220,8 +222,7 @@ func (c *Sender) pacerRate() pacer.Bandwidth {
 func (c *Sender) TimeUntilSend() (cca.Time, bool) {
 	t, ok := c.pacer.TimeUntilSend(c.pacerRate())
 	if c.rateBudget < 0 && c.hasRateBudget {
-		bytesPerSec := c.bucketFillRate()
-		refill := c.rateBudgetTime.Add(time.Duration(-c.rateBudget/bytesPerSec*float64(time.Second)) + time.Microsecond)
+		refill := c.rateBudgetReadyAt()
 		if !ok || refill.After(t) {
 			t, ok = refill, true
 		}
@@ -232,11 +233,20 @@ func (c *Sender) TimeUntilSend() (cca.Time, bool) {
 func (c *Sender) HasPacingBudget(now cca.Time) bool {
 	c.refillRateBudget(now)
 	if c.rateBudget < 0 {
-		c.bucketLimited = now
-		c.hasBucketLimit = true
+		if !c.hasBucketLimit || !now.Before(c.bucketLimitedUntil) {
+			c.bucketLimitedSince = now
+			c.hasBucketLimit = true
+		}
+		c.bucketLimitedUntil = c.rateBudgetReadyAt().Add(gccBacklogGrace)
 		return false
 	}
 	return c.pacer.Budget(now, c.pacerRate()) >= c.maxDatagramSize
+}
+
+// rateBudgetReadyAt returns when a negative rate budget reaches zero.
+func (c *Sender) rateBudgetReadyAt() cca.Time {
+	refill := time.Duration(-c.rateBudget / c.bucketFillRate() * float64(time.Second))
+	return c.rateBudgetTime.Add(refill + time.Microsecond)
 }
 
 // bucketFillRate returns the bucket's fill rate in bytes per second.
@@ -523,9 +533,10 @@ func (c *Sender) updateDelayRate(now cca.Time) {
 		c.maybeTraceState(StateIncrease, trigger)
 	case rcDecrease:
 		base := c.delayRate
+		scale := c.sendScale(now)
 		if acked > 0 {
 			// Scale so that the send rate, not the target, ends up at gccBeta * acked.
-			base = pacer.Bandwidth(float64(acked) / c.sendScale(now))
+			base = pacer.Bandwidth(float64(acked) / scale)
 		}
 		c.state = rcHold
 		c.recoverCapacity = -1
@@ -537,11 +548,11 @@ func (c *Sender) updateDelayRate(now cca.Time) {
 		if c.capacityAvg >= 0 && trigger != "standing_queue" {
 			// Don't cut below gccBeta * capacity: overuse while a queue drains would cascade otherwise.
 			// The estimate itself resets when the capacity drops.
-			newRate = max(newRate, pacer.Bandwidth(gccBeta*c.capacityAvg*1000/c.sendScale(now)))
+			newRate = max(newRate, pacer.Bandwidth(gccBeta*c.capacityAvg*1000/scale))
 		}
 		if standing && c.queueRefCapacity >= 0 && !c.queueDraining {
 			// A queue that doesn't drain despite the cuts is caused by other flows: keep a share of the capacity.
-			if floor := pacer.Bandwidth(gccStandingQueueShare * c.queueRefCapacity * 1000 / c.sendScale(now)); newRate < floor {
+			if floor := pacer.Bandwidth(gccStandingQueueShare * c.queueRefCapacity * 1000 / scale); newRate < floor {
 				newRate = floor
 				c.queueFloorHit = true
 			}
@@ -579,7 +590,7 @@ func (c *Sender) refillTarget() float64 {
 // sendScale returns the ratio of the send rate to the target: gccRateBucketFactor
 // while a backlog drains through the rate bucket, 1 otherwise.
 func (c *Sender) sendScale(now cca.Time) float64 {
-	if c.hasBucketLimit && now.Sub(c.bucketLimited) < gccBacklogTimeout {
+	if c.hasBucketLimit && now.Before(c.bucketLimitedUntil) && now.Sub(c.bucketLimitedSince) >= gccBacklogMinDuration {
 		return gccRateBucketFactor
 	}
 	return 1
