@@ -121,11 +121,12 @@ Each scenario has a one-line description in `scenario_test.go`, which the tests 
 |---|---|---|
 | `bdp=10,codel` | 10 s | CoDel AQM |
 | `60s,bdp=2`, `60s,bdp=10` | 60 s | Constant capacity, different buffer depths |
-| `120s,bdp=2,fb=20ms` | 120 s | Long run with a queue that may never drain, min RTT refresh (#24), WebRTC only |
+| `120s,bdp=2,fb=20ms` | 120 s | Long run with a queue that may never drain, min RTT refresh, WebRTC only |
 | `60s,rtt=1ms,rate=1.25Mbps`, `60s,rtt=1ms,rate=10Mbps` | 60 s | Very short RTT |
 | `60s,rtt=1ms,rate=3Mbps` | 60 s | Very short RTT, large feedback batches at the default 100 ms (#36) |
-| `step,bdp=1` | 15 s | Capacity halves from 5 to 10 s |
-| `step-up,bdp=1` | 60 s | Capacity doubles from 0.625 to 1.25 Mbit/s at 40 s, stale capacity estimate (#25) |
+| `60s,rate=3Mbps,fb=50ms` | 60 s | 3 Mbit/s, 40 ms RTT, 100 ms queue, WebRTC feedback every 50 ms, Copa underuse, WebRTC only |
+| `step,bdp=1` | 15 s | Capacity halves from 5 to 10 s, stale capacity estimate after the rise |
+| `step-up,bdp=1` | 60 s | Capacity doubles from 0.625 to 1.25 Mbit/s at 40 s, stale capacity estimate |
 | `staircase,forwardOWD=50ms` and `100ms` | 100 s | RFC 8867 staircase, 300 ms queue |
 | `reno-20s,bdp=1`, `reno-20s,bdp=10` | 20 s | QUIC Reno from 5 to 15 s, recovery after it leaves (#37) |
 | `reno-60s,bdp=2`, `reno-60s,bdp=10` | 60 s | QUIC Reno from 20 to 40 s, starvation (#32) |

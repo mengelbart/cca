@@ -199,6 +199,16 @@ func mediaScenarios() []scenario {
 			link:     append([]ratelimit.Step{{Bitrate: bw / 2}}, stepUp...),
 		},
 		{
+			name:             "60s,rate=3Mbps,fb=50ms",
+			desc:             "3 Mbit/s, 40 ms RTT, drop-tail queue of 37.5 kB (100 ms), encoder up to 15 Mbit/s, WebRTC feedback every 50 ms, WebRTC only",
+			forward:          pathFactoryFunc(owd, 3_000_000, 5000, 37_500, false),
+			backward:         pathFactoryFunc(owd, 3_000_000, 5000, 37_500, false),
+			duration:         60 * time.Second,
+			link:             []ratelimit.Step{{Bitrate: 3_000_000}},
+			encoderOptions:   []syncodec.Option{syncodec.WithRateRange(150_000, 15_000_000)},
+			feedbackInterval: 50 * time.Millisecond,
+		},
+		{
 			name:           "60s,rtt=1ms,rate=3Mbps",
 			desc:           "3 Mbit/s, 1 ms RTT, drop-tail queue of 64 kB (171 ms), encoder up to 15 Mbit/s",
 			forward:        pathFactoryFunc(500*time.Microsecond, 3_000_000, 5000, 64_000, false),
