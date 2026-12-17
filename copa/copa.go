@@ -1,5 +1,8 @@
 // Package copa implements Copa (Arun and Balakrishnan, NSDI 2018) with a
 // competitive mode and drain probes.
+//
+// Copa targets QUIC. With batched RTP feedback it can build sender-side delay at
+// some rates, so GCC is the controller for RTP over UDP.
 package copa
 
 import (
