@@ -141,25 +141,34 @@ func (e CopaUpdated) Fields() []Field {
 
 // GCCDelayDetectorUpdated is emitted by GCC when the delay detector ran.
 type GCCDelayDetectorUpdated struct {
-	ModifiedTrend float64 // ms
-	Threshold     float64 // ms
-	Usage         string
-	CapacityKbps  float64       // link capacity estimate, negative if unknown
-	CapacityStd   float64       // kbit/s
-	BaseRTT       time.Duration // windowed minimum RTT
-	QueueDelay    time.Duration // queueing delay estimate, negative if unknown
+	ModifiedTrend  float64 // ms
+	Threshold      float64 // ms
+	Usage          string
+	CapacityKbps   float64       // link capacity estimate, negative if unknown
+	CapacityStd    float64       // kbit/s
+	BaseRTT        time.Duration // windowed minimum RTT
+	QueueDelay     time.Duration // queueing delay estimate, negative if unknown
+	StandingQueue  bool
+	QueueDraining  bool    // the queueing delay decreased over the last RTT
+	QueueFloorKbps float64 // share floor for delay-based cuts during a standing queue, negative outside one
+	QueueFloorHit  bool    // the share floor limited a cut during the current standing queue
 }
 
 func (GCCDelayDetectorUpdated) Name() string { return "gcc:delay_detector_updated" }
 
-// Fields omits the capacity fields if CapacityKbps is negative and the queue
-// delay if QueueDelay is negative.
+// Fields omits the capacity fields if CapacityKbps is negative, the queue
+// delay if QueueDelay is negative and the floor fields if QueueFloorKbps is negative.
 func (e GCCDelayDetectorUpdated) Fields() []Field {
 	f := []Field{
 		{"modified_trend", e.ModifiedTrend},
 		{"threshold", e.Threshold},
 		{"usage", e.Usage},
 		{"base_rtt", e.BaseRTT},
+		{"standing_queue", e.StandingQueue},
+		{"queue_draining", e.QueueDraining},
+	}
+	if e.QueueFloorKbps >= 0 {
+		f = append(f, Field{"queue_floor_kbps", e.QueueFloorKbps}, Field{"queue_floor_hit", e.QueueFloorHit})
 	}
 	if e.QueueDelay >= 0 {
 		f = append(f, Field{"queue_delay", e.QueueDelay})

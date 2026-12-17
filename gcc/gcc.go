@@ -352,14 +352,22 @@ func (c *Sender) onDelayDetectorUpdated(now cca.Time) {
 	if !ok {
 		queueDelay = -1
 	}
+	floor := -1.0
+	if c.queueRefCapacity >= 0 {
+		floor = gccStandingQueueShare * c.queueRefCapacity
+	}
 	c.tracer.Event(cca.GCCDelayDetectorUpdated{
-		ModifiedTrend: c.trendline.modifiedTrend,
-		Threshold:     c.trendline.threshold,
-		Usage:         c.trendline.Usage().String(),
-		CapacityKbps:  c.capacityAvg,
-		CapacityStd:   c.capacityStdOrZero(),
-		BaseRTT:       c.baseRTT(),
-		QueueDelay:    queueDelay,
+		ModifiedTrend:  c.trendline.modifiedTrend,
+		Threshold:      c.trendline.threshold,
+		Usage:          c.trendline.Usage().String(),
+		CapacityKbps:   c.capacityAvg,
+		CapacityStd:    c.capacityStdOrZero(),
+		BaseRTT:        c.baseRTT(),
+		QueueDelay:     queueDelay,
+		StandingQueue:  c.standingQueue(),
+		QueueDraining:  c.queueDraining,
+		QueueFloorKbps: floor,
+		QueueFloorHit:  c.queueFloorHit,
 	})
 }
 
