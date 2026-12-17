@@ -47,12 +47,7 @@ func TestWebRTC(t *testing.T) {
 
 func testWebRTC(t *testing.T, fb webrtc.Feedback, ccaName string) {
 	var interval time.Duration
-	seed := int64(1)
-	if v := os.Getenv("NETSIM_SEED"); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		require.NoError(t, err)
-		seed = n
-	}
+	seed := encoderSeed(t)
 	if v := os.Getenv("NETSIM_FB_INTERVAL"); v != "" {
 		d, err := time.ParseDuration(v)
 		require.NoError(t, err)

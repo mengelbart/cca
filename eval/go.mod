@@ -9,9 +9,10 @@ replace (
 )
 
 require (
-	github.com/mengelbart/cca v0.0.0-20261210115804-117a72f9f8db
+	github.com/mengelbart/cca v0.0.0-20261212155633-87739702bc95
 	github.com/mengelbart/cca/pion v0.0.0-00010101000000-000000000000
 	github.com/mengelbart/netsim v0.0.0-20261216165250-3d1b540f4475
+	github.com/mengelbart/roq v0.5.1
 	github.com/mengelbart/syncodec v0.0.0-20261205152309-f29380c7e911
 	github.com/pion/bwe v0.0.0-20261130141513-51d5c2d0b311
 	github.com/pion/ice/v4 v4.4.9
@@ -44,3 +45,5 @@ require (
 	golang.org/x/sys v0.47.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
 )
+
+replace github.com/quic-go/quic-go => github.com/mengelbart/quic-go v0.7.1-0.20261214162849-3cd862943e52

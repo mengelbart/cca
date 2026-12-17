@@ -11,8 +11,8 @@ PREFIX is a results directory (NETSIM_OUT) or the common prefix of several,
 e.g. out/copa-f00c1fbe matches out/copa-f00c1fbe-run1, -run2, ... Each
 directory holds the CSVs of TestRoQ (one controller) or TestWebRTC. WebRTC
 results have no RoQ mode and appear in the plots of every mode. PROFILE picks
-one TestWebRTC profile, such as gcc-twcc, and is required if PREFIX holds
-several.
+one TestWebRTC profile, such as gcc-twcc, or TestRoQ controller, such as
+cc=copa, and is required if PREFIX holds several.
 
 Writes to PLOT_DIR (default out/plots):
   summary_<mode>.png         util, p50 and p95 frame delay per scenario phase,
@@ -87,7 +87,7 @@ def parse_name(name):
     """Return (mode, scenario, profile) of a test name, mode None for WebRTC."""
     parts = name.split("_")
     if parts[0] == "TestRoQ":
-        return parts[2], "_".join(parts[3:]), None
+        return parts[2], "_".join(parts[3:]), parts[1]
     return None, "_".join(parts[2:]), parts[1]
 
 
