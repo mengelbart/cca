@@ -391,8 +391,9 @@ def main():
                   for (s, ph, p), runs in cells.items()},
         "rating": {}, "runRating": {},
     }
+    rater = rating.Rater(cells, rows)
     for (s, ph, p), runs in cells.items():
-        r, rr = rating.rate_cell(rows, s, ph, runs)
+        r, rr = rater.cell(s, ph, runs)
         data["rating"][f"{s}|{ph}|{p}"] = r
         data["runRating"][f"{s}|{ph}|{p}"] = rr
     opts = "".join(f'<option value="{m}">{m}</option>' for m in METRICS)

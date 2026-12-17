@@ -20,18 +20,23 @@ import (
 
 // profile is a controller with the feedback format it runs with over WebRTC.
 type profile struct {
-	name string
-	cca  string // cca controller name, empty for pion/bwe GCC
-	fb   webrtc.Feedback
+	name   string
+	cca    string // cca controller name, empty for pion/bwe GCC
+	fb     webrtc.Feedback
+	oracle bool // follow oracleShare of the link capacity without a controller
 }
 
+// oracleShare is the share of the link capacity the oracle profile sends at.
+const oracleShare = 0.9
+
 var webrtcProfiles = []profile{
-	{"gcc-twcc", "gcc", webrtc.FeedbackTWCC},
-	{"gcc-ccfb", "gcc", webrtc.FeedbackCCFB},
-	{"copa-twcc", "copa", webrtc.FeedbackTWCC},
-	{"copa-ccfb", "copa", webrtc.FeedbackCCFB},
-	{"bwe-twcc", "", webrtc.FeedbackTWCC},
-	{"bwe-ccfb", "", webrtc.FeedbackCCFB},
+	{name: "gcc-twcc", cca: "gcc", fb: webrtc.FeedbackTWCC},
+	{name: "gcc-ccfb", cca: "gcc", fb: webrtc.FeedbackCCFB},
+	{name: "copa-twcc", cca: "copa", fb: webrtc.FeedbackTWCC},
+	{name: "copa-ccfb", cca: "copa", fb: webrtc.FeedbackCCFB},
+	{name: "bwe-twcc", fb: webrtc.FeedbackTWCC},
+	{name: "bwe-ccfb", fb: webrtc.FeedbackCCFB},
+	{name: "oracle", fb: webrtc.FeedbackTWCC, oracle: true},
 }
 
 // TestWebRTC runs every profile over every media scenario. Select subsets with
@@ -41,11 +46,12 @@ var webrtcProfiles = []profile{
 // value match-roq selects the weight with RoQ's nominal half-life.
 func TestWebRTC(t *testing.T) {
 	for _, p := range webrtcProfiles {
-		t.Run(p.name, func(t *testing.T) { testWebRTC(t, p.fb, p.cca) })
+		t.Run(p.name, func(t *testing.T) { testWebRTC(t, p) })
 	}
 }
 
-func testWebRTC(t *testing.T, fb webrtc.Feedback, ccaName string) {
+func testWebRTC(t *testing.T, p profile) {
+	fb, ccaName := p.fb, p.cca
 	var interval time.Duration
 	seed := encoderSeed(t)
 	if v := os.Getenv("NETSIM_FB_INTERVAL"); v != "" {
@@ -76,6 +82,7 @@ func testWebRTC(t *testing.T, fb webrtc.Feedback, ccaName string) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				n := netsim.NewNet(tc.forward(), tc.backward())
+				linkStart := time.Now()
 				senderConn, err := n.NIC(netsim.LeftLocation, netip.MustParseAddr("10.0.0.1")).
 					ListenPacket("udp4", "10.0.0.1:0")
 				assert.NoError(t, err)
@@ -116,7 +123,13 @@ func testWebRTC(t *testing.T, fb webrtc.Feedback, ccaName string) {
 					webrtc.WithRecorder(rec),
 				}
 				opts = append(opts, senderOpts...)
-				if ccaName != "" {
+				if p.oracle {
+					steps := make([]webrtc.RateStep, len(tc.link))
+					for i, s := range tc.link {
+						steps[i] = webrtc.RateStep{At: s.At, Bitrate: int(oracleShare * s.Bitrate)}
+					}
+					opts = append(opts, webrtc.WithRateSchedule(linkStart, steps))
+				} else if ccaName != "" {
 					tr := newCCATracer(t)
 					defer tr.Close()
 					opts = append(opts, webrtc.WithCCA(ccaName, tr))

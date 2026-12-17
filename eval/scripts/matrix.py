@@ -25,7 +25,7 @@ FORMATS = {"cap": "{:.2f}", "target": "{:.2f}", "rx": "{:.2f}", "util": "{:.2f}"
            "lost": "{:.0f}", "incomplete": "{:.0f}", "p50": "{:.0f}", "p95": "{:.0f}", "max": "{:.0f}"}
 
 
-CONTROLLERS = ["gcc", "copa", "bwe", "reno"]
+CONTROLLERS = ["gcc", "copa", "bwe", "oracle", "reno"]
 MODES = ["datagram", "datagram-deadline", "stream-per-frame", "stream-per-frame-deadline"]
 
 
@@ -117,11 +117,12 @@ def main():
     print(f"Cells: rating, {' / '.join(metrics)}, {args.stat} over runs\n")
     print("| scenario | phase | " + " | ".join(profiles) + " |")
     print("|---|---|" + "---|" * len(profiles))
+    rater = rating.Rater(cells, rows)
     for scenario, phase in rows:
         vals = []
         for p in profiles:
             runs = cells.get((scenario, phase, p), [])
-            r, _ = rating.rate_cell(rows, scenario, phase, runs)
+            r, _ = rater.cell(scenario, phase, runs)
             vals.append(("" if r is None else rating.NAMES[r] + " ") + cell(runs, metrics, args.stat))
         print(f"| {scenario} | {phase} | " + " | ".join(vals) + " |")
 
