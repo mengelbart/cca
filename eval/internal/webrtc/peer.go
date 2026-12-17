@@ -44,6 +44,19 @@ type senderConfig struct {
 	rateSmoothing   ccapion.Option
 	onTargetBitrate func(bps int)
 	recorder        *netsimmedia.Recorder
+	schedule        *rateSchedule
+}
+
+// RateStep sets the target bitrate to Bitrate bit/s at At after the schedule
+// start.
+type RateStep struct {
+	At      time.Duration
+	Bitrate int
+}
+
+type rateSchedule struct {
+	start time.Time
+	steps []RateStep
 }
 
 // WithFeedback sets the congestion control feedback format. The default is
@@ -78,6 +91,12 @@ func WithReceiverFeedbackInterval(d time.Duration) ReceiverOption {
 // be nil.
 func WithCCA(name string, tracer cca.Tracer) SenderOption {
 	return func(c *senderConfig) { c.cca, c.tracer = name, tracer }
+}
+
+// WithRateSchedule makes the sender follow steps from start instead of
+// running a congestion controller. The pacer runs as for pion/bwe GCC.
+func WithRateSchedule(start time.Time, steps []RateStep) SenderOption {
+	return func(c *senderConfig) { c.schedule = &rateSchedule{start: start, steps: steps} }
 }
 
 // WithRateSmoothing sets the cca/pion weight of a new target rate sample.
@@ -121,7 +140,15 @@ func RunSender(ctx context.Context, conn net.PacketConn, sig Signaler, gen synco
 		onTarget   func(bps int)
 	)
 	var configure func(*pionwebrtc.MediaEngine, *interceptor.Registry) error
-	if cfg.cca != "" {
+	if s := cfg.schedule; s != nil {
+		if len(s.steps) > 0 {
+			initialBitrate = clampRate(s.steps[0].Bitrate, minBitrate, maxBitrate)
+		}
+		pacer = pacing.NewInterceptor(pacing.InitialRate(int(pacingFactor * float64(initialBitrate))))
+		configure = func(m *pionwebrtc.MediaEngine, ir *interceptor.Registry) error {
+			return configureCongestionControl(m, ir, pacer, cfg.feedback)
+		}
+	} else if cfg.cca != "" {
 		newCC, err := ccapion.FromRegistry(cfg.cca)
 		if err != nil {
 			return err
@@ -205,6 +232,18 @@ func RunSender(ctx context.Context, conn net.PacketConn, sig Signaler, gen synco
 	driver.SetTargetBitrate(initialBitrate)
 	onTarget = onTargetBitrate
 	feedback.Go(func() { readFeedback(sender, controller, onTargetBitrate) })
+	if s := cfg.schedule; s != nil {
+		feedback.Go(func() {
+			for _, step := range s.steps[min(1, len(s.steps)):] {
+				select {
+				case <-time.After(time.Until(s.start.Add(step.At))):
+					onTargetBitrate(clampRate(step.Bitrate, minBitrate, maxBitrate))
+				case <-runCtx.Done():
+					return
+				}
+			}
+		})
+	}
 
 	offer, err := pc.CreateOffer(nil)
 	if err != nil {
