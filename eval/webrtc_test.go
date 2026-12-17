@@ -52,34 +52,20 @@ func TestWebRTC(t *testing.T) {
 
 func testWebRTC(t *testing.T, p profile) {
 	fb, ccaName := p.fb, p.cca
-	var interval time.Duration
+	var envInterval time.Duration
 	seed := encoderSeed(t)
 	if v := os.Getenv("NETSIM_FB_INTERVAL"); v != "" {
 		d, err := time.ParseDuration(v)
 		require.NoError(t, err)
-		interval = d
-	}
-	var senderOpts []webrtc.SenderOption
-	if ccaName != "" {
-		switch v := os.Getenv("NETSIM_RATE_SMOOTHING"); v {
-		case "match-roq":
-			if interval <= 0 {
-				// TWCC and CCFB use 100 ms by default.
-				interval = 100 * time.Millisecond
-			}
-			alpha := roqRateSmoothingWeight(interval)
-			t.Logf("feedback interval %v, matched target rate weight %g", interval, alpha)
-			senderOpts = append(senderOpts, webrtc.WithRateSmoothing(alpha))
-		case "":
-		default:
-			alpha, err := strconv.ParseFloat(v, 64)
-			require.NoError(t, err)
-			require.True(t, alpha > 0 && alpha <= 1, "NETSIM_RATE_SMOOTHING must be in (0, 1]")
-			senderOpts = append(senderOpts, webrtc.WithRateSmoothing(alpha))
-		}
+		envInterval = d
 	}
 	for _, tc := range mediaScenarios() {
+		interval := envInterval
+		if tc.feedbackInterval > 0 {
+			interval = tc.feedbackInterval
+		}
 		t.Run(tc.name, func(t *testing.T) {
+			senderOpts := rateSmoothingOptions(t, ccaName, interval)
 			synctest.Test(t, func(t *testing.T) {
 				n := netsim.NewNet(tc.forward(), tc.backward())
 				linkStart := time.Now()
@@ -146,6 +132,32 @@ func testWebRTC(t *testing.T, p profile) {
 				synctest.Wait()
 			})
 		})
+	}
+}
+
+// rateSmoothingOptions returns the sender options for $NETSIM_RATE_SMOOTHING
+// with the receiver's feedback interval, none without a cca controller.
+func rateSmoothingOptions(t *testing.T, ccaName string, interval time.Duration) []webrtc.SenderOption {
+	t.Helper()
+	if ccaName == "" {
+		return nil
+	}
+	switch v := os.Getenv("NETSIM_RATE_SMOOTHING"); v {
+	case "":
+		return nil
+	case "match-roq":
+		if interval <= 0 {
+			// TWCC and CCFB use 100 ms by default.
+			interval = 100 * time.Millisecond
+		}
+		alpha := roqRateSmoothingWeight(interval)
+		t.Logf("feedback interval %v, matched target rate weight %g", interval, alpha)
+		return []webrtc.SenderOption{webrtc.WithRateSmoothing(alpha)}
+	default:
+		alpha, err := strconv.ParseFloat(v, 64)
+		require.NoError(t, err)
+		require.True(t, alpha > 0 && alpha <= 1, "NETSIM_RATE_SMOOTHING must be in (0, 1]")
+		return []webrtc.SenderOption{webrtc.WithRateSmoothing(alpha)}
 	}
 }
 

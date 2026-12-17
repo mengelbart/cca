@@ -23,14 +23,14 @@ RECOVERY = (2, 5)
 
 
 def scenario_type(scenario):
-    for t in ("step", "staircase", "reno", "loss"):
+    for t in ("step-up", "step", "staircase", "reno", "loss"):
         if scenario.startswith(t):
             return t
     return "steady"
 
 
 def encoder_max(scenario):
-    return 15.0 if "rate=10Mbps" in scenario else ENCODER_MAX
+    return 15.0 if "rate=10Mbps" in scenario or "rate=3Mbps" in scenario else ENCODER_MAX
 
 
 def base_owd(scenario):
@@ -65,6 +65,8 @@ def rate_run(scenario, index, v, floor, rose=False):
     steady = [(u >= 0.8, u >= 0.7), delay(STEADY)]
     recovered = [(rec <= RECOVERY[0], rec <= RECOVERY[1]), (u >= 0.7, u >= 0.6)]
     t = scenario_type(scenario)
+    if t == "step-up":
+        return grade(recovered if index == 1 else steady)
     if t == "step":
         if index == 1:
             return grade([delay(TRANSITION)])
