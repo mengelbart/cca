@@ -5,6 +5,7 @@ Delay limits are margins over the delay floor, the median p95 of the oracle
 profile in the same scenario phase.
 """
 
+import math
 import statistics
 
 FAIL, MARGINAL, PASS = 0, 1, 2
@@ -17,6 +18,8 @@ FLOOR_FALLBACK = 50  # ms above the forward OWD, close to the oracle p95
 # p95 margins over the floor in ms for (pass, marginal).
 STEADY = (100, 300)
 TRANSITION = (250, 550)
+# Recovery time limits in s for (pass, marginal), see analyze.py.
+RECOVERY = (2, 5)
 
 
 def scenario_type(scenario):
@@ -48,30 +51,34 @@ def grade(checks):
     return FAIL
 
 
-def rate_run(scenario, index, v, floor):
-    """Rate one run of phase number index, v holds the analyze.py metrics."""
+def rate_run(scenario, index, v, floor, rose=False):
+    """Rate one run of phase number index, v holds the analyze.py metrics.
+    rose is whether the usable rate rose at the start of the phase."""
     usable = min(v["cap"], encoder_max(scenario))
     u = v["rx"] / usable
     p95 = v["p95"]
+    rec = v.get("recovery", 0.0)
 
     def delay(margins):
         return (p95 <= floor + margins[0], p95 <= floor + margins[1])
 
     steady = [(u >= 0.8, u >= 0.7), delay(STEADY)]
+    recovered = [(rec <= RECOVERY[0], rec <= RECOVERY[1]), (u >= 0.7, u >= 0.6)]
     t = scenario_type(scenario)
     if t == "step":
         if index == 1:
             return grade([delay(TRANSITION)])
         if index == 2:
-            return grade([(u >= 0.8, u >= 0.6)])
+            return grade(recovered)
         return grade(steady)
     if t == "staircase":
-        return grade([(u >= 0.8, u >= 0.6), delay(TRANSITION)])
+        checks = [(u >= 0.8, u >= 0.6), delay(TRANSITION)]
+        return grade(checks + recovered[:1] if rose else checks)
     if t == "reno":
         if index == 1:
             return grade([(u >= 0.3, u >= 0.15), delay(TRANSITION)])
         if index == 2:
-            return grade([(u >= 0.8, u >= 0.6)])
+            return grade(recovered)
         return grade(steady)
     if t == "loss":
         return grade([(u >= 0.8, u >= 0.6), delay(STEADY)])
@@ -84,9 +91,12 @@ class Rater:
     def __init__(self, cells, rows):
         self.rows = rows
         self.floors = {}
+        self.usable = {}
         for (s, ph, p), runs in cells.items():
             if p == ORACLE and runs:
                 self.floors[(s, ph)] = statistics.median(r["p95"] for r in runs)
+            if runs:
+                self.usable[(s, ph)] = min(runs[0]["cap"], encoder_max(s))
 
     def floor(self, scenario, phase):
         f = self.floors.get((scenario, phase))
@@ -96,7 +106,9 @@ class Rater:
         """Return (cell rating, [run ratings]), or (None, []) without runs."""
         if not runs:
             return None, []
-        i = [ph for s, ph in self.rows if s == scenario].index(phase)
+        phases = [ph for s, ph in self.rows if s == scenario]
+        i = phases.index(phase)
         f = self.floor(scenario, phase)
-        ratings = [rate_run(scenario, i, r, f) for r in runs]
+        rose = i > 0 and self.usable.get((scenario, phase), 0) > self.usable.get((scenario, phases[i - 1]), math.inf)
+        ratings = [rate_run(scenario, i, r, f, rose) for r in runs]
         return statistics.median_low(ratings), ratings

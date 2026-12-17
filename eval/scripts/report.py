@@ -23,7 +23,7 @@ import statistics
 import matrix
 import rating
 
-METRICS = ["rating", "util", "p95", "p50", "max", "lost", "incomplete", "undecodable", "freeze", "rx", "target"]
+METRICS = ["rating", "util", "p95", "p50", "max", "recovery", "lost", "incomplete", "undecodable", "freeze", "rx", "target"]
 BUCKET = 0.1
 SMOOTH = 5  # samples of the received rate in its moving mean
 
@@ -82,6 +82,15 @@ def description(run_dir, test):
         return ""
     with open(path) as f:
         return f.read().strip()
+
+
+def json_value(v):
+    """Return v for JSON, with NaN as null and infinity as "inf"."""
+    if isinstance(v, float) and math.isnan(v):
+        return None
+    if v == math.inf:
+        return "inf"
+    return v
 
 
 def group(profile):
@@ -153,16 +162,16 @@ svg text { fill: var(--ink2); font-size: 10px; }
 """
 
 INDEX_JS = r"""
-const D = JSON.parse(document.getElementById('data').textContent);
+const D = JSON.parse(document.getElementById('data').textContent, (k, v) => v === 'inf' ? Infinity : v);
 const RAMP_LIGHT = ['#cce3fd','#b6d5f8','#9dc8f7','#84b9f3','#6aabf1','#519ced','#338ced','#257de0','#2370cd','#1b64be','#1757ac','#0f4a96','#0e3d7e'];
 const RAMP_DARK = ['#0e3d7e','#0f4a96','#1757ac','#1b64be','#2370cd','#257de0','#338ced','#519ced','#6aabf1','#84b9f3'];
 const dark = matchMedia('(prefers-color-scheme: dark)');
 const LOG = new Set(['p50','p95','max']);
-const DEC = {util: 2, rx: 2, target: 2};
+const DEC = {util: 2, rx: 2, target: 2, recovery: 1};
 const RATING = ['fail', 'marginal', 'pass'];
 const RATING_LIGHT = [['#f6c1c1', '#0b0b0b'], ['#fbe3b0', '#0b0b0b'], ['#cdebd6', '#0b0b0b']];
 const RATING_DARK = [['#6b2626', '#ffffff'], ['#5e4712', '#ffffff'], ['#1f5236', '#ffffff']];
-const fmt = (m, v) => v == null || isNaN(v) ? '–' : v.toFixed(DEC[m] ?? 0);
+const fmt = (m, v) => v == null || isNaN(v) ? '–' : v === Infinity ? 'never' : v.toFixed(DEC[m] ?? 0);
 const median = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n-1)/2] : (s[n/2-1] + s[n/2]) / 2; };
 const metricSel = document.getElementById('metric');
 const statSel = document.getElementById('stat');
@@ -197,7 +206,7 @@ function chips() {
 }
 
 function scale(m, vals) {
-  const v = vals.filter(x => x != null && !isNaN(x) && (!LOG.has(m) || x > 0));
+  const v = vals.filter(x => x != null && isFinite(x) && (!LOG.has(m) || x > 0));
   if (!v.length) return () => 0;
   let lo = Math.min(...v), hi = Math.max(...v);
   if (m === 'util') { lo = 0; hi = Math.max(1, hi); }
@@ -266,7 +275,7 @@ document.getElementById('m').addEventListener('mousemove', e => {
   const lines = [`${p}  ${s}  ${ph}`, ''];
   const rr = D.runRating[td.dataset.k];
   if (rr) lines.push(`${'rating'.padEnd(10)} ${rr.map(r => RATING[r]).join(' / ')}`);
-  for (const m of ['util','rx','p50','p95','max','lost','incomplete','undecodable','freeze','cross']) {
+  for (const m of ['util','rx','p50','p95','max','recovery','lost','incomplete','undecodable','freeze','cross']) {
     const vs = runs.map(r => r[m]).filter(v => v != null);
     if (vs.length) lines.push(`${m.padEnd(10)} ${vs.map(v => fmt(m, v)).join(' / ')}`);
   }
@@ -431,7 +440,7 @@ def main():
         "targets": TARGETS,
         "slug": {s: slug(s) for s in scenarios},
         "desc": desc,
-        "cells": {f"{s}|{ph}|{p}": [{k: (None if isinstance(v, float) and math.isnan(v) else v)
+        "cells": {f"{s}|{ph}|{p}": [{k: json_value(v)
                                      for k, v in r.items() if k != "run"} for r in runs]
                   for (s, ph, p), runs in cells.items()},
         "rating": {}, "runRating": {},

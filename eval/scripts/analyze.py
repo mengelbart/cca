@@ -6,10 +6,13 @@ Usage: scripts/analyze.py [-f FILTER] [OUT_DIR]
 For each run (<test>_bitrate.csv, <test>_frames.csv and optional
 <test>_link.csv) it prints one row for the whole run and one per link
 capacity phase: mean target and received rate, utilization of the link,
-frame delay percentiles, incomplete frames and decodability. A frame is
-decodable if it and every frame since the last keyframe are complete, freeze
-is the longest span of undecodable frames in ms. Both are NaN for runs
-without the keyframe column. Runs with cross traffic
+frame delay percentiles, incomplete frames, decodability and recovery time. A
+frame is decodable if it and every frame since the last keyframe are complete,
+freeze is the longest span of undecodable frames in ms. Both are NaN for runs
+without the keyframe column. Recovery is the time in s from the phase start
+until the received rate over 1 s first reaches 0.8 of the usable rate, the
+minimum of the capacity and the encoder's maximum rate, inf if it does not
+within the phase. Runs with cross traffic
 (<test>_cross.csv) add the mean rate of the cross flow in its phase.
 """
 
@@ -19,6 +22,14 @@ import glob
 import math
 import os
 import statistics
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import rating  # noqa: E402
+
+BIN_S = 0.1  # bin width of <test>_bitrate.csv
+RECOVERY_WINDOW = 1.0  # s
+RECOVERY_SHARE = 0.8
 
 
 def pct(values, p):
@@ -78,7 +89,19 @@ def freeze_ms(frames, end):
     return longest * 1000
 
 
-def summarise(bitrate, frames, start, end, capacity):
+def recovery_s(bins, start, usable):
+    """Return the seconds from start until the received rate, averaged over
+    RECOVERY_WINDOW, first reaches RECOVERY_SHARE of usable, inf if it does not
+    within bins."""
+    rx = [float(r["received_bps"]) for r in bins]
+    n = max(1, round(RECOVERY_WINDOW / BIN_S))
+    for i in range(len(rx) - n + 1):
+        if statistics.mean(rx[i:i + n]) >= RECOVERY_SHARE * usable:
+            return float(bins[i]["time_s"]) - start
+    return math.inf
+
+
+def summarise(bitrate, frames, start, end, capacity, usable):
     b = [r for r in bitrate if start <= float(r["time_s"]) < end]
     f = [r for r in frames if start <= float(r["sent_s"]) < end]
     known = all(r["decodable"] is not None for r in f)
@@ -97,6 +120,7 @@ def summarise(bitrate, frames, start, end, capacity):
         "max": max(delays) if delays else math.nan,
         "undecodable": sum(1 for r in f if not r["decodable"]) if known else math.nan,
         "freeze": freeze_ms(f, end) if known else math.nan,
+        "recovery": recovery_s(b, start, usable) if usable else math.nan,
     }
 
 
@@ -104,7 +128,7 @@ COLUMNS = [
     ("phase", "{:>11}"), ("cap", "{:>5.2f}"), ("target", "{:>6.2f}"), ("rx", "{:>5.2f}"),
     ("util", "{:>5.2f}"), ("frames", "{:>6}"), ("lost", "{:>5}"), ("incomplete", "{:>10}"),
     ("p50", "{:>6.1f}"), ("p95", "{:>6.1f}"), ("max", "{:>6.1f}"),
-    ("undecodable", "{:>11}"), ("freeze", "{:>6.0f}"),
+    ("undecodable", "{:>11}"), ("freeze", "{:>6.0f}"), ("recovery", "{:>8.1f}"),
 ]
 
 
@@ -131,7 +155,8 @@ def main():
         if len(ph) > 1:
             rows.insert(0, ("all", 0.0, math.inf, math.nan))
         for label, s, e, c in rows:
-            m = summarise(bitrate, frames, s, e, c)
+            usable = min(c, rating.encoder_max(name) * 1e6) if label != "all" else math.nan
+            m = summarise(bitrate, frames, s, e, c, usable)
             m["phase"], m["cap"] = label, c / 1e6
             line = " ".join(fmt.format(m[name]) for name, fmt in COLUMNS)
             for x in cross:
