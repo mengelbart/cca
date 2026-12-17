@@ -23,7 +23,7 @@ import statistics
 import matrix
 import rating
 
-METRICS = ["rating", "util", "p95", "p50", "max", "lost", "incomplete", "rx", "target"]
+METRICS = ["rating", "util", "p95", "p50", "max", "lost", "incomplete", "undecodable", "freeze", "rx", "target"]
 BUCKET = 0.1
 SMOOTH = 5  # samples of the received rate in its moving mean
 
@@ -239,7 +239,7 @@ document.getElementById('m').addEventListener('mousemove', e => {
   const lines = [`${p}  ${s}  ${ph}`, ''];
   const rr = D.runRating[td.dataset.k];
   if (rr) lines.push(`${'rating'.padEnd(10)} ${rr.map(r => RATING[r]).join(' / ')}`);
-  for (const m of ['util','rx','p50','p95','max','lost','incomplete','cross']) {
+  for (const m of ['util','rx','p50','p95','max','lost','incomplete','undecodable','freeze','cross']) {
     const vs = runs.map(r => r[m]).filter(v => v != null);
     if (vs.length) lines.push(`${m.padEnd(10)} ${vs.map(v => fmt(m, v)).join(' / ')}`);
   }

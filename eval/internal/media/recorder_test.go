@@ -47,11 +47,11 @@ func TestRecorder(t *testing.T) {
 	r.TargetBitrate(at(150), 2_000_000)
 
 	// Frame 7: two packets, both received out of order.
-	r.FrameSent(at(10), 7, 1500)
+	r.FrameSent(at(10), 7, 1500, true)
 	// Frame 8: second packet lost.
-	r.FrameSent(at(40), 8, 1500)
+	r.FrameSent(at(40), 8, 1500, false)
 	// Frame 9: single packet, first packet lost, so it cannot be matched.
-	r.FrameSent(at(70), 9, 100)
+	r.FrameSent(at(70), 9, 100, false)
 
 	r.PacketReceived(at(60), 1000, true, vp8Payload(false, make([]byte, 500)))
 	r.PacketReceived(at(55), 1000, false, vp8Payload(true, seqData(7, 1000)))
@@ -65,10 +65,10 @@ func TestRecorder(t *testing.T) {
 
 	frames := readCSV(t, filepath.Join(dir, "test_frames.csv"))
 	assert.Equal(t, [][]string{
-		{"seq", "size", "sent_s", "received_s", "delay_ms", "complete"},
-		{"7", "1500", "0.010000", "0.060000", "50.000", "true"},
-		{"8", "1500", "0.040000", "", "", "false"},
-		{"9", "100", "0.070000", "", "", "false"},
+		{"seq", "size", "sent_s", "received_s", "delay_ms", "complete", "keyframe"},
+		{"7", "1500", "0.010000", "0.060000", "50.000", "true", "true"},
+		{"8", "1500", "0.040000", "", "", "false", "false"},
+		{"9", "100", "0.070000", "", "", "false", "false"},
 	}, frames)
 
 	bitrate := readCSV(t, filepath.Join(dir, "test_bitrate.csv"))
@@ -82,20 +82,20 @@ func TestRecorder(t *testing.T) {
 func TestRecorderIncompleteWithMarker(t *testing.T) {
 	t0 := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	r := NewRecorder()
-	r.FrameSent(t0, 1, 3000)
+	r.FrameSent(t0, 1, 3000, false)
 	r.PacketReceived(t0.Add(20*time.Millisecond), 5, false, vp8Payload(true, seqData(1, 1000)))
 	r.PacketReceived(t0.Add(30*time.Millisecond), 5, true, vp8Payload(false, make([]byte, 1000)))
 
 	dir := t.TempDir()
 	require.NoError(t, r.WriteCSV(dir, "p"))
 	frames := readCSV(t, filepath.Join(dir, "p_frames.csv"))
-	assert.Equal(t, []string{"1", "3000", "0.000000", "0.030000", "30.000", "false"}, frames[1])
+	assert.Equal(t, []string{"1", "3000", "0.000000", "0.030000", "30.000", "false", "false"}, frames[1])
 }
 
 func TestRecorderNil(t *testing.T) {
 	var r *Recorder
 	r.TargetBitrate(time.Now(), 1)
-	r.FrameSent(time.Now(), 1, 1)
+	r.FrameSent(time.Now(), 1, 1, false)
 	r.PacketReceived(time.Now(), 1, true, []byte{0x10})
 	assert.NoError(t, r.WriteCSV(t.TempDir(), "nil"))
 }

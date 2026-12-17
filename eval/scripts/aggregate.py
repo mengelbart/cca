@@ -23,7 +23,7 @@ def main():
                 p = line.split()
                 if not test or len(p) < 11 or p[0] == "all" or not p[0].endswith("s"):
                     continue
-                cross = p[12] if len(p) > 12 else ""
+                cross = p[p.index("cross") + 1] if "cross" in p else ""
                 rows.setdefault((test, p[0]), []).append(
                     {"rx": p[3], "util": p[4], "lost": p[6], "p50": p[8], "p95": p[9], "cross": cross})
     for (test, phase), runs in rows.items():
