@@ -160,6 +160,8 @@ type Sender struct {
 	inBandSince  bool
 	// Capacity estimate (kbit/s) measured without a standing queue, -1 if unknown.
 	refCapacity float64
+	// The capacity estimate includes samples taken during a standing queue.
+	capacityQueued bool
 	// Reference capacity at the start of the current standing queue, -1 outside one.
 	queueRefCapacity float64
 	queueFloorHit    bool     // the share floor limited a cut during the current standing queue
@@ -412,6 +414,12 @@ func (c *Sender) standingQueue() bool {
 	return ok && d > max(gccStandingQueueMin, c.baseRTT()/2)
 }
 
+// queueNotEmpty reports whether the queueing delay estimate is at least gccEmptyQueue.
+func (c *Sender) queueNotEmpty() bool {
+	d, ok := c.queueDelay()
+	return ok && d >= gccEmptyQueue
+}
+
 // queueDelay estimates the network queueing delay as the minimum RTT of the last
 // gccRecentRTTWindow minus the base RTT.
 func (c *Sender) queueDelay() (time.Duration, bool) {
@@ -441,7 +449,7 @@ func (c *Sender) updateDelayRate(now cca.Time) {
 		}
 		c.queueFloorHit = false
 		c.queueSince = now
-	case !standing && c.queueRefCapacity >= 0:
+	case !standing && c.queueRefCapacity >= 0 && !c.queueNotEmpty():
 		// A queue that persisted through the cuts was caused by other flows:
 		// the capacity estimate is stale, refill to the capacity from before.
 		if c.queueFloorHit && now.Sub(c.queueSince) >= gccForeignQueueMin && (c.capacityAvg < 0 || c.capacityAvg < gccBeta*c.queueRefCapacity) {
@@ -548,7 +556,7 @@ func (c *Sender) updateDelayRate(now cca.Time) {
 		}
 		c.state = rcHold
 		c.recoverCapacity = -1
-		oldAvg, oldVar := c.capacityAvg, c.capacityVar
+		oldAvg, oldVar, oldQueued := c.capacityAvg, c.capacityVar, c.capacityQueued
 		if acked > 0 {
 			c.updateCapacity(float64(acked) / 1000)
 		}
@@ -558,7 +566,7 @@ func (c *Sender) updateDelayRate(now cca.Time) {
 			// The estimate itself resets when the capacity drops.
 			newRate = max(newRate, pacer.Bandwidth(gccBeta*c.capacityAvg*1000/scale))
 		}
-		if standing && c.queueRefCapacity >= 0 && !c.queueDraining {
+		if standing && c.queueRefCapacity >= 0 && (!c.queueDraining || now.Sub(c.queueSince) >= gccForeignQueueMin) {
 			// A queue that doesn't drain despite the cuts is caused by other flows: keep a share of the capacity.
 			if floor := pacer.Bandwidth(gccStandingQueueShare * c.queueRefCapacity * 1000 / scale); newRate < floor {
 				newRate = floor
@@ -569,13 +577,13 @@ func (c *Sender) updateDelayRate(now cca.Time) {
 			c.delayRate = newRate
 			c.inBandSince = false
 			c.probeBase = -1
-			if !standing && c.capacityAvg >= 0 {
+			if !standing && c.capacityAvg >= 0 && !c.capacityQueued {
 				c.refCapacity = c.capacityAvg
 			}
 			c.onDecrease(now)
 			c.maybeTraceState(StateDecrease, trigger)
 		} else {
-			c.capacityAvg, c.capacityVar = oldAvg, oldVar
+			c.capacityAvg, c.capacityVar, c.capacityQueued = oldAvg, oldVar, oldQueued
 			c.maybeTraceState(StateHold, trigger)
 		}
 	case rcHold:
@@ -622,8 +630,10 @@ func (c *Sender) updateCapacity(kbps float64) {
 	if c.capacityAvg < 0 || kbps < c.capacityAvg-3*c.capacityStd() {
 		c.capacityAvg = kbps
 		c.capacityVar = 0.4
+		c.capacityQueued = c.queueRefCapacity >= 0
 		return
 	}
+	c.capacityQueued = c.capacityQueued || c.queueRefCapacity >= 0
 	c.capacityAvg = (1-gccCapacityAlpha)*c.capacityAvg + gccCapacityAlpha*kbps
 	norm := max(c.capacityAvg, 1)
 	c.capacityVar = (1-gccCapacityAlpha)*c.capacityVar + gccCapacityAlpha*(c.capacityAvg-kbps)*(c.capacityAvg-kbps)/norm
