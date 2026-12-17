@@ -33,7 +33,7 @@ mkdir -p out
 scripts/run.sh "$label-webrtc" 5 TestWebRTC > "out/$label-webrtc.agg.txt"
 scripts/run.sh "$label-roq" 5 TestRoQ > "out/$label-roq.agg.txt"
 
-python3 -I scripts/matrix.py "out/$label" > "out/$label.matrix.md"
+python3 scripts/matrix.py "out/$label" > "out/$label.matrix.md"
 python3 scripts/report.py -t "$label" "out/$label"
 echo "out/$label.matrix.md"
 echo "out/report-$label/index.html"
