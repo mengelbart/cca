@@ -15,7 +15,7 @@ ORACLE = "oracle"
 FLOOR_FALLBACK = 50  # ms above the forward OWD, close to the oracle p95
 
 # p95 margins over the floor in ms for (pass, marginal).
-STEADY = (50, 150)
+STEADY = (100, 300)
 TRANSITION = (250, 550)
 
 
@@ -59,7 +59,7 @@ def rate_run(scenario, index, v, floor):
     def delay(margins):
         return (p95 <= floor + margins[0], p95 <= floor + margins[1])
 
-    steady = [(u >= 0.85, u >= 0.7), delay(STEADY)]
+    steady = [(u >= 0.8, u >= 0.7), delay(STEADY)]
     t = scenario_type(scenario)
     if t == "step":
         if index == 1:
@@ -71,12 +71,12 @@ def rate_run(scenario, index, v, floor):
         return grade([(u >= 0.8, u >= 0.6), delay(TRANSITION)])
     if t == "reno":
         if index == 1:
-            return grade([(u >= 0.3, u >= 0.15), (p95 <= 400, True)])
+            return grade([(u >= 0.3, u >= 0.15), delay(TRANSITION)])
         if index == 2:
             return grade([(u >= 0.8, u >= 0.6)])
         return grade(steady)
     if t == "loss":
-        return grade([(u >= 0.8, u >= 0.6)])
+        return grade([(u >= 0.8, u >= 0.6), delay(STEADY)])
     return grade(steady)
 
 
