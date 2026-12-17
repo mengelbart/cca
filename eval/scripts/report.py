@@ -155,18 +155,32 @@ const fmt = (m, v) => v == null || isNaN(v) ? '–' : v.toFixed(DEC[m] ?? 0);
 const median = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n-1)/2] : (s[n/2-1] + s[n/2]) / 2; };
 const metricSel = document.getElementById('metric');
 const statSel = document.getElementById('stat');
-const shown = new Set(D.profiles);
+const q = new URLSearchParams(location.search);
+const shown = new Set(q.has('p') ? q.getAll('p').filter(p => D.profiles.includes(p)) : D.profiles);
+if ([...metricSel.options].some(o => o.value === q.get('m'))) metricSel.value = q.get('m');
+if ([...statSel.options].some(o => o.value === q.get('stat'))) statSel.value = q.get('stat');
+
+// View state as a query string, shared with the scenario pages.
+function state() {
+  const s = new URLSearchParams({m: metricSel.value, stat: statSel.value});
+  const ps = D.profiles.filter(p => shown.has(p));
+  ps.forEach(p => s.append('p', p));
+  if (!ps.length) s.append('p', '');
+  return s.toString();
+}
 
 function chips() {
   const box = document.getElementById('profiles');
   box.innerHTML = '';
   for (const g of D.groups) {
     const ps = D.profiles.filter(p => D.group[p] === g);
-    const on = ps.every(p => shown.has(p));
+    const n = ps.filter(p => shown.has(p)).length;
     const c = document.createElement('label');
     c.className = 'chip';
-    c.innerHTML = `<input type=checkbox ${on ? 'checked' : ''}> ${g}`;
-    c.querySelector('input').onchange = e => { ps.forEach(p => e.target.checked ? shown.add(p) : shown.delete(p)); render(); };
+    c.innerHTML = `<input type=checkbox ${n === ps.length ? 'checked' : ''}> ${g}`;
+    const i = c.querySelector('input');
+    i.indeterminate = n > 0 && n < ps.length;
+    i.onchange = e => { ps.forEach(p => e.target.checked ? shown.add(p) : shown.delete(p)); chips(); render(); };
     box.appendChild(c);
   }
 }
@@ -190,6 +204,8 @@ function color(f) {
 function render() {
   const m = metricSel.value, stat = statSel.value;
   const ps = D.profiles.filter(p => shown.has(p));
+  const qs = state();
+  try { history.replaceState(null, '', '?' + qs); } catch (e) {}
   const value = runs => runs && runs.length ? median(runs.map(r => r[m])) : null;
   const sc = m === 'rating' ? null : scale(m, D.rows.flatMap(([s, ph]) => ps.map(p => value(D.cells[s + '|' + ph + '|' + p]))));
   const groups = [];
@@ -199,14 +215,14 @@ function render() {
   let prev = null;
   for (const [s, ph] of D.rows) {
     const first = s !== prev; prev = s;
-    h += `<tr><td class=scen>${first ? `<a href="s/${D.slug[s]}.html">${s}</a>` : ''}</td><td class=phase>${ph}</td>`;
+    h += `<tr><td class=scen>${first ? `<a href="s/${D.slug[s]}.html?${qs}">${s}</a>` : ''}</td><td class=phase>${ph}</td>`;
     for (const p of ps) {
       const runs = D.cells[s + '|' + ph + '|' + p];
       if (m === 'rating') {
         const r = D.rating[s + '|' + ph + '|' + p];
         if (r == null) { h += '<td class="v na">–</td>'; continue; }
         const [bg, fg] = (dark.matches ? RATING_DARK : RATING_LIGHT)[r];
-        h += `<td class=v style="background:${bg};color:${fg}" data-k="${s}|${ph}|${p}"><a href="s/${D.slug[s]}.html#${encodeURIComponent(p)}">${RATING[r]}</a></td>`;
+        h += `<td class=v style="background:${bg};color:${fg}" data-k="${s}|${ph}|${p}"><a href="s/${D.slug[s]}.html?${qs}#${encodeURIComponent(p)}">${RATING[r]}</a></td>`;
         continue;
       }
       const v = value(runs);
@@ -217,7 +233,7 @@ function render() {
         const vs = runs.map(r => r[m]); const lo = fmt(m, Math.min(...vs)), hi = fmt(m, Math.max(...vs));
         txt = lo === hi ? lo : `${lo}–${hi}`;
       }
-      h += `<td class=v style="background:${bg};color:${fg}" data-k="${s}|${ph}|${p}"><a href="s/${D.slug[s]}.html#${encodeURIComponent(p)}">${txt}</a></td>`;
+      h += `<td class=v style="background:${bg};color:${fg}" data-k="${s}|${ph}|${p}"><a href="s/${D.slug[s]}.html?${qs}#${encodeURIComponent(p)}">${txt}</a></td>`;
     }
     h += '</tr>';
   }
@@ -322,21 +338,28 @@ function render() {
       }
     }, t => runs.map((r, i) => { const v = at(r.delay, t); return `run ${i + 1}  max frame delay ${v && Math.abs(v[0] - t) < 0.2 ? v[1].toFixed(0) + ' ms' : '–'}`; }).join('\n'));
   }
-  if (location.hash) { const e = document.getElementById(decodeURIComponent(location.hash.slice(1))); e && e.scrollIntoView(); }
+  const s = new URLSearchParams(q);
+  s.delete('p');
+  shown.forEach(p => s.append('p', p));
+  if (!shown.size) s.append('p', '');
+  try { history.replaceState(null, '', '?' + s + location.hash); } catch (e) {}
+  document.getElementById('back').href = '../index.html?' + s;
 }
 
+// Profile selection shared with the matrix, which may include profiles without runs here.
+const q = new URLSearchParams(location.search);
+const shown = new Set(q.has('p') ? q.getAll('p').filter(Boolean) : D.profiles);
 const box = document.getElementById('profiles');
-const target = location.hash ? decodeURIComponent(location.hash.slice(1)) : null;
 for (const p of D.profiles) {
   const c = document.createElement('label');
   c.className = 'chip';
-  const on = target ? (p === target || D.targets.some(t => p.startsWith(t))) : true;
-  c.innerHTML = `<input type=checkbox value="${p}" ${on ? 'checked' : ''}> ${p}`;
-  c.querySelector('input').onchange = render;
+  c.innerHTML = `<input type=checkbox value="${p}" ${shown.has(p) ? 'checked' : ''}> ${p}`;
+  c.querySelector('input').onchange = e => { e.target.checked ? shown.add(p) : shown.delete(p); render(); };
   box.appendChild(c);
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
 render();
+if (location.hash) { const e = document.getElementById(decodeURIComponent(location.hash.slice(1))); e && e.scrollIntoView(); }
 """
 
 
@@ -436,9 +459,9 @@ def main():
         delays = sorted(v[1] for rs in runs.values() for r in rs for v in r["delay"])
         delay_max = (delays[-1] if delays else 100) * 1.05
         sdata = {"profiles": list(runs), "runs": runs, "cap": cap, "end": end, "rateMax": round(rate_max, 3),
-                 "delayMax": round(delay_max, 1), "targets": TARGETS}
+                 "delayMax": round(delay_max, 1)}
         phases = ", ".join(ph for sc, ph in rows if sc == s)
-        body = f"""<p class="sub"><a href="../index.html">← matrix</a></p>
+        body = f"""<p class="sub"><a id="back" href="../index.html">← matrix</a></p>
 <h1>{html.escape(s)}</h1>
 <p class="sub">Phases {html.escape(phases)}. Lines are runs. The received rate is a moving mean over the last {SMOOTH * 100} ms. Delay is the maximum frame delay per {int(BUCKET * 1000)} ms of send time, red ticks mark lost frames.</p>
 <div class="key"><span><i style="background:var(--cap)"></i>capacity</span><span><i style="background:var(--rate)"></i>received rate</span><span><i style="background:var(--delay)"></i>frame delay</span><span><i style="background:var(--lost)"></i>lost frame</span></div>
