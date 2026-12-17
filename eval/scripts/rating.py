@@ -1,4 +1,4 @@
-"""Rate matrix cells with the pass criteria of SCENARIOS.md.
+"""Rate matrix cells with the pass criteria in the eval README.
 
 Each run is rated per phase, the cell gets the median rating of its runs.
 Delay limits are margins over the delay floor, the median p95 of the oracle

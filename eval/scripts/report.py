@@ -452,7 +452,7 @@ def main():
         data["runRating"][f"{s}|{ph}|{p}"] = rr
     opts = "".join(f'<option value="{m}">{m}</option>' for m in METRICS)
     body = f"""<h1>{html.escape(title)}</h1>
-<p class="sub">{len(scenarios)} scenarios, {len(profiles)} profiles, {len(paths)} run outputs. Cells show the median rating or the median metric over runs, hover for every run, click for the time series. Ratings follow the pass criteria in SCENARIOS.md. util = received rate / capacity, delays in ms, lost = frames never received.</p>
+<p class="sub">{len(scenarios)} scenarios, {len(profiles)} profiles, {len(paths)} run outputs. Cells show the median rating or the median metric over runs, hover for every run, click for the time series. Ratings follow the pass criteria in the eval README. util = received rate / capacity, delays in ms, lost = frames never received.</p>
 <div class="bar">
   <label>metric <select id="metric">{opts}</select></label>
   <label>cell <select id="stat"><option value="median">median</option><option value="range">range</option></select></label>
