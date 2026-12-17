@@ -35,11 +35,11 @@ func TestCopaFields(t *testing.T) {
 }
 
 func TestGCCFields(t *testing.T) {
-	if got := keys(GCCDelayDetectorUpdated{CapacityKbps: -1, QueueDelay: -1}.Fields()); len(got) != 4 || got[3] != "base_rtt" {
+	if got := keys(GCCDelayDetectorUpdated{CapacityKbps: -1, QueueDelay: -1, QueueFloorKbps: -1}.Fields()); len(got) != 6 || got[3] != "base_rtt" {
 		t.Fatalf("keys without capacity and queue delay = %v", got)
 	}
 	fs := GCCDelayDetectorUpdated{BaseRTT: 20 * time.Millisecond, QueueDelay: 5 * time.Millisecond}.Fields()
-	want := []string{"modified_trend", "threshold", "usage", "base_rtt", "queue_delay", "capacity_kbps", "capacity_std_kbps"}
+	want := []string{"modified_trend", "threshold", "usage", "base_rtt", "standing_queue", "queue_draining", "queue_floor_kbps", "queue_floor_hit", "queue_delay", "capacity_kbps", "capacity_std_kbps"}
 	got := keys(fs)
 	if len(got) != len(want) {
 		t.Fatalf("keys = %v, want %v", got, want)
@@ -52,7 +52,7 @@ func TestGCCFields(t *testing.T) {
 	if d, ok := fs[3].Value.(time.Duration); !ok || d != 20*time.Millisecond {
 		t.Fatalf("base_rtt = %#v", fs[3].Value)
 	}
-	if d, ok := fs[4].Value.(time.Duration); !ok || d != 5*time.Millisecond {
+	if d, ok := fs[8].Value.(time.Duration); !ok || d != 5*time.Millisecond {
 		t.Fatalf("queue_delay = %#v", fs[4].Value)
 	}
 }
