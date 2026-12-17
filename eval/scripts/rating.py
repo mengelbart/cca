@@ -36,8 +36,6 @@ def base_owd(scenario):
         return 0.5
     if scenario.startswith("staircase"):
         return 100.0 if "forwardOWD=100ms" in scenario else 50.0
-    if scenario.startswith("loss"):
-        return 10.0
     return 20.0
 
 

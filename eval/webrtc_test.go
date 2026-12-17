@@ -140,7 +140,7 @@ func testWebRTC(t *testing.T, p profile) {
 				assert.Greater(t, stats.Packets, 0)
 				t.Logf("received %d packets, %d bytes", stats.Packets, stats.Bytes)
 				writeRecording(t, rec)
-				writeLink(t, tc)
+				writeScenario(t, tc)
 
 				assert.NoError(t, n.Close())
 				synctest.Wait()
