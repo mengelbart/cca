@@ -8,7 +8,8 @@ reads out/base-647932e*-run<i>.txt. A profile is a TestWebRTC profile such as
 gcc-twcc or a TestRoQ controller and mode such as cc=copa/datagram. Each row
 is a scenario phase, each cell holds the metrics over all runs of that
 profile, as range (default) or median. Metrics are columns of analyze.py
-(default util and p95). -p picks and orders the profiles.
+(default util and p95). -p picks and orders the profiles. Each cell starts
+with its rating by the pass criteria in rating.py.
 """
 
 import argparse
@@ -17,6 +18,8 @@ import glob
 import math
 import re
 import statistics
+
+import rating
 
 FORMATS = {"cap": "{:.2f}", "target": "{:.2f}", "rx": "{:.2f}", "util": "{:.2f}", "frames": "{:.0f}",
            "lost": "{:.0f}", "incomplete": "{:.0f}", "p50": "{:.0f}", "p95": "{:.0f}", "max": "{:.0f}"}
@@ -111,11 +114,15 @@ def main():
     cells, rows, profiles = load(paths)
     profiles = args.profile or profiles
 
-    print(f"Cells: {' / '.join(metrics)}, {args.stat} over runs\n")
+    print(f"Cells: rating, {' / '.join(metrics)}, {args.stat} over runs\n")
     print("| scenario | phase | " + " | ".join(profiles) + " |")
     print("|---|---|" + "---|" * len(profiles))
     for scenario, phase in rows:
-        vals = [cell(cells.get((scenario, phase, p), []), metrics, args.stat) for p in profiles]
+        vals = []
+        for p in profiles:
+            runs = cells.get((scenario, phase, p), [])
+            r, _ = rating.rate_cell(rows, scenario, phase, runs)
+            vals.append(("" if r is None else rating.NAMES[r] + " ") + cell(runs, metrics, args.stat))
         print(f"| {scenario} | {phase} | " + " | ".join(vals) + " |")
 
 
