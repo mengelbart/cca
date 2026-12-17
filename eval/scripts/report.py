@@ -76,6 +76,14 @@ def capacity(run_dir, test, end):
     return pts
 
 
+def description(run_dir, test):
+    path = os.path.join(run_dir, test + "_desc.txt")
+    if not os.path.exists(path):
+        return ""
+    with open(path) as f:
+        return f.read().strip()
+
+
 def group(profile):
     if profile.startswith("cc="):
         return "RoQ " + profile[3:].split("/")[0]
@@ -121,6 +129,9 @@ thead th { position: sticky; top: 0; background: var(--surface); z-index: 2; tex
 thead tr:first-child th { border-bottom: none; color: var(--ink2); font-weight: 500; }
 thead tr:nth-child(2) th { top: 25px; }
 th.scen, td.scen { position: sticky; left: 0; background: var(--surface); z-index: 1; text-align: left; }
+td.scen { white-space: normal; min-width: 220px; max-width: 280px; vertical-align: top; }
+td.scen a { white-space: nowrap; }
+.desc { color: var(--ink2); font-size: 11px; line-height: 1.3; }
 thead th.scen { z-index: 3; }
 td.phase { color: var(--ink2); text-align: right; }
 td.v { text-align: center; min-width: 64px; border-left: 2px solid var(--surface); cursor: pointer; }
@@ -215,7 +226,7 @@ function render() {
   let prev = null;
   for (const [s, ph] of D.rows) {
     const first = s !== prev; prev = s;
-    h += `<tr><td class=scen>${first ? `<a href="s/${D.slug[s]}.html?${qs}">${s}</a>` : ''}</td><td class=phase>${ph}</td>`;
+    h += `<tr><td class=scen>${first ? `<a href="s/${D.slug[s]}.html?${qs}">${s}</a>${D.desc[s] ? `<div class=desc>${D.desc[s]}</div>` : ''}` : ''}</td><td class=phase>${ph}</td>`;
     for (const p of ps) {
       const runs = D.cells[s + '|' + ph + '|' + p];
       if (m === 'rating') {
@@ -401,6 +412,16 @@ def main():
     os.makedirs(os.path.join(out, "s"), exist_ok=True)
 
     scenarios = list(dict.fromkeys(s for s, _ in rows))
+    # Run directories per profile, in the order of their run outputs.
+    run_dirs = collections.defaultdict(list)
+    for (s, ph, p), runs in cells.items():
+        for r in runs:
+            d = r["run"][: -len(".txt")]
+            if d not in run_dirs[(s, p)]:
+                run_dirs[(s, p)].append(d)
+
+    desc = {s: next((t for p in profiles for d in run_dirs.get((s, p), []) if (t := description(d, test_name(p, s)))), "")
+            for s in scenarios}
     groups = list(dict.fromkeys(group(p) for p in profiles))
     data = {
         "rows": rows,
@@ -409,6 +430,7 @@ def main():
         "group": {p: group(p) for p in profiles},
         "targets": TARGETS,
         "slug": {s: slug(s) for s in scenarios},
+        "desc": desc,
         "cells": {f"{s}|{ph}|{p}": [{k: (None if isinstance(v, float) and math.isnan(v) else v)
                                      for k, v in r.items() if k != "run"} for r in runs]
                   for (s, ph, p), runs in cells.items()},
@@ -433,14 +455,6 @@ def main():
     with open(os.path.join(out, "index.html"), "w") as f:
         f.write(page(title, body, data, INDEX_JS))
 
-    # Run directories per profile, in the order of their run outputs.
-    run_dirs = collections.defaultdict(list)
-    for (s, ph, p), runs in cells.items():
-        for r in runs:
-            d = r["run"][: -len(".txt")]
-            if d not in run_dirs[(s, p)]:
-                run_dirs[(s, p)].append(d)
-
     for s in scenarios:
         runs, cap, end = {}, [], 0.0
         for p in profiles:
@@ -463,6 +477,7 @@ def main():
         phases = ", ".join(ph for sc, ph in rows if sc == s)
         body = f"""<p class="sub"><a id="back" href="../index.html">← matrix</a></p>
 <h1>{html.escape(s)}</h1>
+<p class="sub">{html.escape(desc[s])}</p>
 <p class="sub">Phases {html.escape(phases)}. Lines are runs. The received rate is a moving mean over the last {SMOOTH * 100} ms. Delay is the maximum frame delay per {int(BUCKET * 1000)} ms of send time, red ticks mark lost frames.</p>
 <div class="key"><span><i style="background:var(--cap)"></i>capacity</span><span><i style="background:var(--rate)"></i>received rate</span><span><i style="background:var(--delay)"></i>frame delay</span><span><i style="background:var(--lost)"></i>lost frame</span></div>
 <div class="bar"><div class="chips" id="profiles"></div></div>

@@ -21,7 +21,9 @@ import (
 
 // scenario is a media path setup shared by the WebRTC and RoQ tests.
 type scenario struct {
-	name     string
+	name string
+	// desc is a one-line summary of the path and events for the report.
+	desc     string
 	forward  pathFactory
 	backward pathFactory
 	duration time.Duration
@@ -62,67 +64,43 @@ func mediaScenarios() []scenario {
 		{At: 60 * time.Second, Bitrate: 0.6 * staircaseBW},
 		{At: 80 * time.Second, Bitrate: staircaseBW},
 	}
-	const (
-		lossBW  = 50_000_000 // bit/s
-		lossOWD = 10 * time.Millisecond
-	)
-	lossQueue := int(2 * (lossBW / 8) * (2 * lossOWD).Seconds()) // two BDPs in bytes
-	lossBasePath := pathFactoryFunc(lossOWD, lossBW, 5000, lossQueue, false)
 	lossPath := func(chance float64) pathFactory {
+		base := pathFactoryFunc(owd, bw, 5000, 2*bdp, false)
 		return func() []netsim.Node {
 			// Drop after the bottleneck so lost packets still consume link capacity.
-			return append(lossBasePath(), loss.NewNode(chance))
+			return append(base(), loss.NewNode(chance))
 		}
 	}
-	lossLink := []ratelimit.Step{{Bitrate: lossBW}}
-	lossCross := &crossTraffic{start: 20 * time.Second, duration: 20 * time.Second}
 	shortPath := pathFactoryFunc(500*time.Microsecond, bw, 5000, 12_500, false)
 	fastPath := pathFactoryFunc(500*time.Microsecond, 10_000_000, 5000, 64_000, false)
 	return []scenario{
 		{
-			name:     "bdp=1,headDrop=false",
-			forward:  pathFactoryFunc(owd, bw, 5000, bdp, false),
-			backward: pathFactoryFunc(owd, bw, 5000, bdp, false),
-			duration: 10 * time.Second,
-			link:     constant,
-		},
-		{
-			name:     "bdp=2,headDrop=false",
-			forward:  pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
-			backward: pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
-			duration: 10 * time.Second,
-			link:     constant,
-		},
-		{
-			name:     "bdp=2,codel",
-			forward:  codelPathFactoryFunc(owd, bw, 5000, 2*bdp),
-			backward: codelPathFactoryFunc(owd, bw, 5000, 2*bdp),
-			duration: 10 * time.Second,
-			link:     constant,
-		},
-		{
-			name:     "bdp=10,headDrop=false",
-			forward:  pathFactoryFunc(owd, bw, 5000, 10*bdp, false),
-			backward: pathFactoryFunc(owd, bw, 5000, 10*bdp, false),
-			duration: 10 * time.Second,
-			link:     constant,
-		},
-		{
 			name:     "bdp=10,codel",
+			desc:     "1.25 Mbit/s, 40 ms RTT, CoDel AQM with a 10 BDP (400 ms) queue",
 			forward:  codelPathFactoryFunc(owd, bw, 5000, 10*bdp),
 			backward: codelPathFactoryFunc(owd, bw, 5000, 10*bdp),
 			duration: 10 * time.Second,
 			link:     constant,
 		},
 		{
-			name:     "60s,bdp=2,headDrop=false",
+			name:     "60s,bdp=2",
+			desc:     "1.25 Mbit/s, 40 ms RTT, drop-tail queue of 2 BDP (80 ms)",
 			forward:  pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
 			backward: pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
 			duration: 60 * time.Second,
 			link:     constant,
 		},
 		{
+			name:     "60s,bdp=10",
+			desc:     "1.25 Mbit/s, 40 ms RTT, drop-tail queue of 10 BDP (400 ms)",
+			forward:  pathFactoryFunc(owd, bw, 5000, 10*bdp, false),
+			backward: pathFactoryFunc(owd, bw, 5000, 10*bdp, false),
+			duration: 60 * time.Second,
+			link:     constant,
+		},
+		{
 			name:     "60s,rtt=1ms,rate=1.25Mbps",
+			desc:     "1.25 Mbit/s, 1 ms RTT, drop-tail queue of 12.5 kB (80 ms)",
 			forward:  shortPath,
 			backward: shortPath,
 			duration: 60 * time.Second,
@@ -130,6 +108,7 @@ func mediaScenarios() []scenario {
 		},
 		{
 			name:           "60s,rtt=1ms,rate=10Mbps",
+			desc:           "10 Mbit/s, 1 ms RTT, drop-tail queue of 64 kB (51 ms), encoder up to 15 Mbit/s",
 			forward:        fastPath,
 			backward:       fastPath,
 			duration:       60 * time.Second,
@@ -137,14 +116,8 @@ func mediaScenarios() []scenario {
 			encoderOptions: []syncodec.Option{syncodec.WithRateRange(150_000, 15_000_000)},
 		},
 		{
-			name:     "60s,bdp=10,headDrop=false",
-			forward:  pathFactoryFunc(owd, bw, 5000, 10*bdp, false),
-			backward: pathFactoryFunc(owd, bw, 5000, 10*bdp, false),
-			duration: 60 * time.Second,
-			link:     constant,
-		},
-		{
-			name:     "step,bdp=1,headDrop=false",
+			name:     "step,bdp=1",
+			desc:     "1.25 Mbit/s halves from 5 to 10 s, 40 ms RTT, drop-tail queue of 1 BDP (40 ms)",
 			forward:  steppedPathFactory(owd, bw, 5000, bdp, steps),
 			backward: pathFactoryFunc(owd, bw, 5000, bdp, false),
 			duration: 15 * time.Second,
@@ -152,6 +125,7 @@ func mediaScenarios() []scenario {
 		},
 		{
 			name:           "staircase,forwardOWD=50ms,queue=300ms",
+			desc:           "RFC 8867 staircase 1, 2.5, 0.6, 1 Mbit/s every 20 s from 40 s, 50 ms forward delay, 300 ms queue",
 			forward:        steppedPathFactory(50*time.Millisecond, staircaseBW, 5000, staircaseQueue, staircase),
 			backward:       staircaseBackward,
 			duration:       100 * time.Second,
@@ -160,6 +134,7 @@ func mediaScenarios() []scenario {
 		},
 		{
 			name:           "staircase,forwardOWD=100ms,queue=300ms",
+			desc:           "RFC 8867 staircase 1, 2.5, 0.6, 1 Mbit/s every 20 s from 40 s, 100 ms forward delay, 300 ms queue",
 			forward:        steppedPathFactory(100*time.Millisecond, staircaseBW, 5000, staircaseQueue, staircase),
 			backward:       staircaseBackward,
 			duration:       100 * time.Second,
@@ -167,7 +142,8 @@ func mediaScenarios() []scenario {
 			encoderOptions: staircaseEncoder,
 		},
 		{
-			name:     "reno-20s,bdp=1,headDrop=false",
+			name:     "reno-20s,bdp=1",
+			desc:     "QUIC Reno bulk flow from 5 to 15 s, 1.25 Mbit/s, 40 ms RTT, drop-tail queue of 1 BDP (40 ms)",
 			forward:  pathFactoryFunc(owd, bw, 5000, bdp, false),
 			backward: pathFactoryFunc(owd, bw, 5000, bdp, false),
 			duration: 20 * time.Second,
@@ -175,7 +151,8 @@ func mediaScenarios() []scenario {
 			cross:    &crossTraffic{start: 5 * time.Second, duration: 10 * time.Second},
 		},
 		{
-			name:     "reno-20s,bdp=10,headDrop=false",
+			name:     "reno-20s,bdp=10",
+			desc:     "QUIC Reno bulk flow from 5 to 15 s, 1.25 Mbit/s, 40 ms RTT, drop-tail queue of 10 BDP (400 ms)",
 			forward:  pathFactoryFunc(owd, bw, 5000, 10*bdp, false),
 			backward: pathFactoryFunc(owd, bw, 5000, 10*bdp, false),
 			duration: 20 * time.Second,
@@ -183,7 +160,8 @@ func mediaScenarios() []scenario {
 			cross:    &crossTraffic{start: 5 * time.Second, duration: 10 * time.Second},
 		},
 		{
-			name:     "reno-60s,bdp=2,headDrop=false",
+			name:     "reno-60s,bdp=2",
+			desc:     "QUIC Reno bulk flow from 20 to 40 s, 1.25 Mbit/s, 40 ms RTT, drop-tail queue of 2 BDP (80 ms)",
 			forward:  pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
 			backward: pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
 			duration: 60 * time.Second,
@@ -191,7 +169,8 @@ func mediaScenarios() []scenario {
 			cross:    &crossTraffic{start: 20 * time.Second, duration: 20 * time.Second},
 		},
 		{
-			name:     "reno-60s,bdp=10,headDrop=false",
+			name:     "reno-60s,bdp=10",
+			desc:     "QUIC Reno bulk flow from 20 to 40 s, 1.25 Mbit/s, 40 ms RTT, drop-tail queue of 10 BDP (400 ms)",
 			forward:  pathFactoryFunc(owd, bw, 5000, 10*bdp, false),
 			backward: pathFactoryFunc(owd, bw, 5000, 10*bdp, false),
 			duration: 60 * time.Second,
@@ -199,20 +178,12 @@ func mediaScenarios() []scenario {
 			cross:    &crossTraffic{start: 20 * time.Second, duration: 20 * time.Second},
 		},
 		{
-			name:     "loss=0.5%,bdp=2",
-			forward:  lossPath(0.005),
-			backward: lossBasePath,
+			name:     "loss=1%,bdp=2",
+			desc:     "1% random loss after the bottleneck, 1.25 Mbit/s, 40 ms RTT, drop-tail queue of 2 BDP (80 ms)",
+			forward:  lossPath(0.01),
+			backward: pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
 			duration: 60 * time.Second,
-			link:     lossLink,
-			cross:    lossCross,
-		},
-		{
-			name:     "loss=2%,bdp=2",
-			forward:  lossPath(0.02),
-			backward: lossBasePath,
-			duration: 60 * time.Second,
-			link:     lossLink,
-			cross:    lossCross,
+			link:     constant,
 		},
 	}
 }
@@ -267,14 +238,17 @@ func steppedPathFactory(owd time.Duration, bandwidth float64, burst, queueSize i
 	}
 }
 
-// writeLink writes the forward capacity of s to $NETSIM_OUT as
-// <test>_link.csv with columns time_s and capacity_bps.
-func writeLink(t *testing.T, s scenario) {
+// writeScenario writes the forward capacity of s to $NETSIM_OUT as
+// <test>_link.csv with columns time_s and capacity_bps, and its description
+// as <test>_desc.txt.
+func writeScenario(t *testing.T, s scenario) {
 	t.Helper()
 	dir := os.Getenv("NETSIM_OUT")
 	if dir == "" {
 		return
 	}
+	base := filepath.Join(dir, strings.ReplaceAll(t.Name(), "/", "_"))
+	assert.NoError(t, os.WriteFile(base+"_desc.txt", []byte(s.desc+"\n"), 0o644))
 	var b strings.Builder
 	b.WriteString("time_s,capacity_bps\n")
 	for _, st := range s.link {
@@ -286,6 +260,5 @@ func writeLink(t *testing.T, s scenario) {
 		fmt.Fprintf(&b, "%f,%.0f\n", (s.cross.start + s.cross.duration).Seconds(), last)
 	}
 	fmt.Fprintf(&b, "%f,%.0f\n", s.duration.Seconds(), last)
-	name := strings.ReplaceAll(t.Name(), "/", "_") + "_link.csv"
-	assert.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(b.String()), 0o644))
+	assert.NoError(t, os.WriteFile(base+"_link.csv", []byte(b.String()), 0o644))
 }

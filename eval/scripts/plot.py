@@ -143,11 +143,8 @@ def scenarios_for(data, mode):
 
 
 def scenario_key(name):
-    order = ["bdp=1,", "bdp=2,", "bdp=10,", "step", "reno-20s,bdp=1,", "reno-20s,bdp=10,", "reno-60s,bdp=2,", "reno-60s,bdp=10,"]
-    for i, prefix in enumerate(order):
-        if name.startswith(prefix):
-            return (i, name)
-    return (len(order), name)
+    order = ["bdp=10,codel", "60s,bdp=2", "60s,bdp=10", "step", "reno-20s,bdp=1", "reno-20s,bdp=10", "reno-60s,bdp=2", "reno-60s,bdp=10"]
+    return (order.index(name) if name in order else len(order), name)
 
 
 def plot_timeseries(path, title, entries):
@@ -186,8 +183,7 @@ def plot_summary(path, title, scenarios):
     for scenario, entries in scenarios.items():
         phases = next(r.phases() for _, _, rs in entries for r in rs)
         for s, e, c in phases:
-            name = scenario.replace(",headDrop=false", "")
-            row = name if math.isinf(e) else f"{name} {s:.0f}-{e:.0f}s"
+            row = scenario if math.isinf(e) else f"{scenario} {s:.0f}-{e:.0f}s"
             rows.append((row, [(label, color, [r.summary(s, e, c) for r in rs]) for label, color, rs in entries]))
     labels = []
     for _, entries in rows:
