@@ -33,6 +33,9 @@ type scenario struct {
 	cross *crossTraffic
 	// encoderOptions override the default media generator settings.
 	encoderOptions []syncodec.Option
+	// feedbackInterval sets the WebRTC receiver's feedback interval over
+	// $NETSIM_FB_INTERVAL. RoQ skips scenarios that set it.
+	feedbackInterval time.Duration
 }
 
 // crossTraffic is a bulk QUIC flow that sends from start for duration.
@@ -50,6 +53,7 @@ func mediaScenarios() []scenario {
 		{At: 5 * time.Second, Bitrate: bw / 2},
 		{At: 10 * time.Second, Bitrate: bw},
 	}
+	stepUp := []ratelimit.Step{{At: 40 * time.Second, Bitrate: bw}}
 	// RFC 8867 Sections 4.2, 4.3, and 5.1 define the staircase profile.
 	staircaseBW := float64(1_000_000) // bit/s
 	// Size the fixed byte queue for 300 ms of traffic at the reference rate.
@@ -176,6 +180,32 @@ func mediaScenarios() []scenario {
 			duration: 60 * time.Second,
 			link:     constant,
 			cross:    &crossTraffic{start: 20 * time.Second, duration: 20 * time.Second},
+		},
+		{
+			name:             "120s,bdp=2,fb=20ms",
+			desc:             "1.25 Mbit/s, 40 ms RTT, drop-tail queue of 2 BDP (80 ms), WebRTC feedback every 20 ms, WebRTC only",
+			forward:          pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
+			backward:         pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
+			duration:         120 * time.Second,
+			link:             constant,
+			feedbackInterval: 20 * time.Millisecond,
+		},
+		{
+			name:     "step-up,bdp=1",
+			desc:     "Capacity rises from 0.625 to 1.25 Mbit/s at 40 s, 40 ms RTT, drop-tail queue of 1 BDP (40 ms) at 1.25 Mbit/s",
+			forward:  steppedPathFactory(owd, bw/2, 5000, bdp, stepUp),
+			backward: pathFactoryFunc(owd, bw, 5000, bdp, false),
+			duration: 60 * time.Second,
+			link:     append([]ratelimit.Step{{Bitrate: bw / 2}}, stepUp...),
+		},
+		{
+			name:           "60s,rtt=1ms,rate=3Mbps",
+			desc:           "3 Mbit/s, 1 ms RTT, drop-tail queue of 64 kB (171 ms), encoder up to 15 Mbit/s",
+			forward:        pathFactoryFunc(500*time.Microsecond, 3_000_000, 5000, 64_000, false),
+			backward:       pathFactoryFunc(500*time.Microsecond, 3_000_000, 5000, 64_000, false),
+			duration:       60 * time.Second,
+			link:           []ratelimit.Step{{Bitrate: 3_000_000}},
+			encoderOptions: []syncodec.Option{syncodec.WithRateRange(150_000, 15_000_000)},
 		},
 		{
 			name:     "loss=1%,bdp=2",
