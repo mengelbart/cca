@@ -15,7 +15,7 @@ type frameRecorder struct {
 }
 
 func (w frameRecorder) WriteFrame(f syncodec.Frame) {
-	w.rec.FrameSent(time.Now(), f.Seq, f.Size)
+	w.rec.FrameSent(time.Now(), f.Seq, f.Size, f.KeyFrame)
 	w.FrameWriter.WriteFrame(f)
 }
 

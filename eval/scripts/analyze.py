@@ -6,7 +6,10 @@ Usage: scripts/analyze.py [-f FILTER] [OUT_DIR]
 For each run (<test>_bitrate.csv, <test>_frames.csv and optional
 <test>_link.csv) it prints one row for the whole run and one per link
 capacity phase: mean target and received rate, utilization of the link,
-frame delay percentiles and incomplete frames. Runs with cross traffic
+frame delay percentiles, incomplete frames and decodability. A frame is
+decodable if it and every frame since the last keyframe are complete, freeze
+is the longest span of undecodable frames in ms. Both are NaN for runs
+without the keyframe column. Runs with cross traffic
 (<test>_cross.csv) add the mean rate of the cross flow in its phase.
 """
 
@@ -44,9 +47,41 @@ def phases(run):
     return [(rows[i][0], rows[i + 1][0], rows[i][1]) for i in range(len(rows) - 1)]
 
 
+def mark_decodable(frames):
+    """Set r["decodable"] on every frame, None without the keyframe column.
+    The first frame counts as a keyframe."""
+    broken = False
+    for i, r in enumerate(frames):
+        if "keyframe" not in r:
+            r["decodable"] = None
+            continue
+        complete = r["complete"] == "true"
+        if i == 0 or r["keyframe"] == "true":
+            broken = not complete
+        elif not complete:
+            broken = True
+        r["decodable"] = complete and not broken
+
+
+def freeze_ms(frames, end):
+    """Return the longest span from an undecodable frame to the next
+    decodable one, or to end, in ms."""
+    longest, since = 0.0, None
+    for r in frames:
+        t = float(r["sent_s"])
+        if not r["decodable"] and since is None:
+            since = t
+        elif r["decodable"] and since is not None:
+            longest, since = max(longest, t - since), None
+    if since is not None and frames:
+        longest = max(longest, min(end, float(frames[-1]["sent_s"])) - since)
+    return longest * 1000
+
+
 def summarise(bitrate, frames, start, end, capacity):
     b = [r for r in bitrate if start <= float(r["time_s"]) < end]
     f = [r for r in frames if start <= float(r["sent_s"]) < end]
+    known = all(r["decodable"] is not None for r in f)
     target = mean([float(r["target_bps"]) for r in b])
     received = mean([float(r["received_bps"]) for r in b])
     delays = [float(r["delay_ms"]) for r in f if r["delay_ms"] not in ("", "NaN")]
@@ -60,6 +95,8 @@ def summarise(bitrate, frames, start, end, capacity):
         "p50": pct(delays, 0.5),
         "p95": pct(delays, 0.95),
         "max": max(delays) if delays else math.nan,
+        "undecodable": sum(1 for r in f if not r["decodable"]) if known else math.nan,
+        "freeze": freeze_ms(f, end) if known else math.nan,
     }
 
 
@@ -67,6 +104,7 @@ COLUMNS = [
     ("phase", "{:>11}"), ("cap", "{:>5.2f}"), ("target", "{:>6.2f}"), ("rx", "{:>5.2f}"),
     ("util", "{:>5.2f}"), ("frames", "{:>6}"), ("lost", "{:>5}"), ("incomplete", "{:>10}"),
     ("p50", "{:>6.1f}"), ("p95", "{:>6.1f}"), ("max", "{:>6.1f}"),
+    ("undecodable", "{:>11}"), ("freeze", "{:>6.0f}"),
 ]
 
 
@@ -85,6 +123,7 @@ def main():
             continue
         bitrate = read(path)
         frames = read(run + "_frames.csv")
+        mark_decodable(frames)
         print(name)
         ph = phases(run)
         cross = read(run + "_cross.csv") if os.path.exists(run + "_cross.csv") else []

@@ -22,7 +22,8 @@ import statistics
 import rating
 
 FORMATS = {"cap": "{:.2f}", "target": "{:.2f}", "rx": "{:.2f}", "util": "{:.2f}", "frames": "{:.0f}",
-           "lost": "{:.0f}", "incomplete": "{:.0f}", "p50": "{:.0f}", "p95": "{:.0f}", "max": "{:.0f}"}
+           "lost": "{:.0f}", "incomplete": "{:.0f}", "p50": "{:.0f}", "p95": "{:.0f}", "max": "{:.0f}",
+           "undecodable": "{:.0f}", "freeze": "{:.0f}"}
 
 
 CONTROLLERS = ["gcc", "copa", "bwe", "oracle", "reno"]

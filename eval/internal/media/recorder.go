@@ -33,9 +33,10 @@ type bitrateSample struct {
 }
 
 type sentFrame struct {
-	t    time.Time
-	seq  uint64
-	size int
+	t        time.Time
+	seq      uint64
+	size     int
+	keyFrame bool
 }
 
 type receivedPacket struct {
@@ -68,13 +69,13 @@ func (r *Recorder) TargetBitrate(t time.Time, bps int) {
 }
 
 // FrameSent records that the frame seq of size bytes was sent at t.
-func (r *Recorder) FrameSent(t time.Time, seq uint64, size int) {
+func (r *Recorder) FrameSent(t time.Time, seq uint64, size int, keyFrame bool) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.sent = append(r.sent, sentFrame{t: t, seq: seq, size: size})
+	r.sent = append(r.sent, sentFrame{t: t, seq: seq, size: size, keyFrame: keyFrame})
 }
 
 // PacketReceived records a VP8 RTP packet received at t. payload is the RTP
@@ -120,8 +121,8 @@ func (r *Recorder) PacketReceived(t time.Time, rtpTS uint32, marker bool, payloa
 //
 // The frames file has one row per sent frame with columns seq, size, sent_s,
 // received_s and delay_ms (empty if the packet with the marker bit or the
-// sequence number was not received) and complete (whether all bytes of the
-// frame were received).
+// sequence number was not received), complete (whether all bytes of the
+// frame were received) and keyframe.
 func (r *Recorder) WriteCSV(dir, prefix string) error {
 	if r == nil {
 		return nil
@@ -198,7 +199,7 @@ func (r *Recorder) frameRows(start time.Time) [][]string {
 			bySeq[f.seq] = f
 		}
 	}
-	rows := [][]string{{"seq", "size", "sent_s", "received_s", "delay_ms", "complete"}}
+	rows := [][]string{{"seq", "size", "sent_s", "received_s", "delay_ms", "complete", "keyframe"}}
 	for _, s := range r.sent {
 		received, delay, complete := "", "", false
 		if f, ok := bySeq[s.seq]; ok {
@@ -215,6 +216,7 @@ func (r *Recorder) frameRows(start time.Time) [][]string {
 			received,
 			delay,
 			strconv.FormatBool(complete),
+			strconv.FormatBool(s.keyFrame),
 		})
 	}
 	return rows

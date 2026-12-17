@@ -320,7 +320,7 @@ func (w *trackWriter) WriteFrame(f syncodec.Frame) {
 	} else {
 		clear(data)
 	}
-	w.recorder.FrameSent(time.Now(), f.Seq, f.Size)
+	w.recorder.FrameSent(time.Now(), f.Seq, f.Size, f.KeyFrame)
 	if err := w.track.WriteSample(media.Sample{Data: data, Duration: f.Duration}); err != nil {
 		w.err = err
 		w.cancel()
