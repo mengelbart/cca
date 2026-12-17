@@ -3,6 +3,9 @@
 Delay-based congestion controllers (Copa, GCC) for Go, independent of the transport.
 The same code runs in quic-go (RTP over QUIC, MoQ) and in pion WebRTC applications.
 
+Copa targets QUIC. With RTP feedback (transport-cc, RFC 8888), which reports in batches, it
+builds sender-side delay at some rates, so use GCC for RTP over UDP.
+
 The core module depends on the standard library only.
 
 ## Layout
@@ -12,7 +15,7 @@ cca.go          Controller interface, Time, RTTStats, Tracer, events
 rtt/            RFC 9002 RTT estimator
 pacer/          token bucket pacer and bandwidth type
 rtpcc/          RTP sender bookkeeping and send gating, independent of the RTP stack
-copa/           Copa
+copa/           Copa, for QUIC
 gcc/            GCC (sender-side RTT variant), including the trendline
 registry/       creates controllers by name
 internal/sim/   transport-free simulator for the copa and gcc tests, with Reno as cross traffic
