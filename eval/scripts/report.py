@@ -5,7 +5,7 @@ Usage: scripts/report.py [-o DIR] [-t TITLE] PREFIX ...
 
 PREFIX selects the run outputs of scripts/run.sh as in scripts/matrix.py.
 DIR/index.html holds the matrix of scenario phases against profiles, coloured
-by the selected metric. Each scenario links to DIR/s/<scenario>.html with the
+by the rating of rating.py or by a selected metric. Each scenario links to DIR/s/<scenario>.html with the
 received rate and frame delay over time of every run, read from the CSVs in
 the run directories. DIR defaults to out/report-<basename of the first PREFIX>.
 """
@@ -21,8 +21,9 @@ import re
 import statistics
 
 import matrix
+import rating
 
-METRICS = ["util", "p95", "p50", "max", "lost", "incomplete", "rx", "target"]
+METRICS = ["rating", "util", "p95", "p50", "max", "lost", "incomplete", "rx", "target"]
 BUCKET = 0.1
 SMOOTH = 5  # samples of the received rate in its moving mean
 
@@ -147,6 +148,9 @@ const RAMP_DARK = ['#0e3d7e','#0f4a96','#1757ac','#1b64be','#2370cd','#257de0','
 const dark = matchMedia('(prefers-color-scheme: dark)');
 const LOG = new Set(['p50','p95','max']);
 const DEC = {util: 2, rx: 2, target: 2};
+const RATING = ['fail', 'marginal', 'pass'];
+const RATING_LIGHT = [['#f6c1c1', '#0b0b0b'], ['#fbe3b0', '#0b0b0b'], ['#cdebd6', '#0b0b0b']];
+const RATING_DARK = [['#6b2626', '#ffffff'], ['#5e4712', '#ffffff'], ['#1f5236', '#ffffff']];
 const fmt = (m, v) => v == null || isNaN(v) ? '–' : v.toFixed(DEC[m] ?? 0);
 const median = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n-1)/2] : (s[n/2-1] + s[n/2]) / 2; };
 const metricSel = document.getElementById('metric');
@@ -187,7 +191,7 @@ function render() {
   const m = metricSel.value, stat = statSel.value;
   const ps = D.profiles.filter(p => shown.has(p));
   const value = runs => runs && runs.length ? median(runs.map(r => r[m])) : null;
-  const sc = scale(m, D.rows.flatMap(([s, ph]) => ps.map(p => value(D.cells[s + '|' + ph + '|' + p]))));
+  const sc = m === 'rating' ? null : scale(m, D.rows.flatMap(([s, ph]) => ps.map(p => value(D.cells[s + '|' + ph + '|' + p]))));
   const groups = [];
   for (const p of ps) { const g = D.group[p]; if (groups.length && groups.at(-1)[0] === g) groups.at(-1)[1]++; else groups.push([g, 1]); }
   let h = '<thead><tr><th class=scen></th><th></th>' + groups.map(([g, n]) => `<th colspan=${n}>${g}</th>`).join('') + '</tr>';
@@ -198,6 +202,13 @@ function render() {
     h += `<tr><td class=scen>${first ? `<a href="s/${D.slug[s]}.html">${s}</a>` : ''}</td><td class=phase>${ph}</td>`;
     for (const p of ps) {
       const runs = D.cells[s + '|' + ph + '|' + p];
+      if (m === 'rating') {
+        const r = D.rating[s + '|' + ph + '|' + p];
+        if (r == null) { h += '<td class="v na">–</td>'; continue; }
+        const [bg, fg] = (dark.matches ? RATING_DARK : RATING_LIGHT)[r];
+        h += `<td class=v style="background:${bg};color:${fg}" data-k="${s}|${ph}|${p}"><a href="s/${D.slug[s]}.html#${encodeURIComponent(p)}">${RATING[r]}</a></td>`;
+        continue;
+      }
       const v = value(runs);
       if (v == null || isNaN(v)) { h += '<td class="v na">–</td>'; continue; }
       const [bg, fg] = color(sc(v));
@@ -211,6 +222,7 @@ function render() {
     h += '</tr>';
   }
   document.getElementById('m').innerHTML = h + '</tbody>';
+  document.getElementById('legend').style.display = m === 'rating' ? 'none' : '';
   const lo = [...document.querySelectorAll('#legend .ramp')][0];
   const r = dark.matches ? RAMP_DARK : RAMP_LIGHT;
   lo.style.background = `linear-gradient(to right, ${r.join(',')})`;
@@ -225,6 +237,8 @@ document.getElementById('m').addEventListener('mousemove', e => {
   const [s, ph, p] = td.dataset.k.split('|');
   const runs = D.cells[td.dataset.k];
   const lines = [`${p}  ${s}  ${ph}`, ''];
+  const rr = D.runRating[td.dataset.k];
+  if (rr) lines.push(`${'rating'.padEnd(10)} ${rr.map(r => RATING[r]).join(' / ')}`);
   for (const m of ['util','rx','p50','p95','max','lost','incomplete','cross']) {
     const vs = runs.map(r => r[m]).filter(v => v != null);
     if (vs.length) lines.push(`${m.padEnd(10)} ${vs.map(v => fmt(m, v)).join(' / ')}`);
@@ -375,10 +389,15 @@ def main():
         "cells": {f"{s}|{ph}|{p}": [{k: (None if isinstance(v, float) and math.isnan(v) else v)
                                      for k, v in r.items() if k != "run"} for r in runs]
                   for (s, ph, p), runs in cells.items()},
+        "rating": {}, "runRating": {},
     }
+    for (s, ph, p), runs in cells.items():
+        r, rr = rating.rate_cell(rows, s, ph, runs)
+        data["rating"][f"{s}|{ph}|{p}"] = r
+        data["runRating"][f"{s}|{ph}|{p}"] = rr
     opts = "".join(f'<option value="{m}">{m}</option>' for m in METRICS)
     body = f"""<h1>{html.escape(title)}</h1>
-<p class="sub">{len(scenarios)} scenarios, {len(profiles)} profiles, {len(paths)} run outputs. Cells show the median over runs, hover for every run, click for the time series. util = received rate / capacity, delays in ms, lost = frames never received.</p>
+<p class="sub">{len(scenarios)} scenarios, {len(profiles)} profiles, {len(paths)} run outputs. Cells show the median rating or the median metric over runs, hover for every run, click for the time series. Ratings follow the pass criteria in SCENARIOS.md. util = received rate / capacity, delays in ms, lost = frames never received.</p>
 <div class="bar">
   <label>metric <select id="metric">{opts}</select></label>
   <label>cell <select id="stat"><option value="median">median</option><option value="range">range</option></select></label>
