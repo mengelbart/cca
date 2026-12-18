@@ -19,6 +19,7 @@ type queuedPacket struct {
 	header     *rtp.Header
 	payload    []byte
 	attributes interceptor.Attributes
+	queuedSize int // size() when enqueued
 }
 
 func (p *queuedPacket) size() int {
@@ -31,6 +32,7 @@ type sender struct {
 	cc       *rtpcc.Sender
 	maxQueue int
 	queue    []*queuedPacket
+	backlog  int // bytes in queue
 }
 
 func newSender(cc *rtpcc.Sender, maxQueue int) *sender {
@@ -42,6 +44,8 @@ func (s *sender) enqueue(p *queuedPacket) bool {
 	if len(s.queue) >= s.maxQueue {
 		return false
 	}
+	p.queuedSize = p.size()
+	s.backlog += p.queuedSize
 	s.queue = append(s.queue, p)
 	return true
 }
@@ -62,6 +66,7 @@ func (s *sender) poll(now cca.Time) (p *queuedPacket, wake cca.Time, hasWake boo
 	p = s.queue[0]
 	s.queue[0] = nil
 	s.queue = s.queue[1:]
+	s.backlog -= p.queuedSize
 
 	// The extension is set before OnSent so that size() includes it.
 	if p.twccExtID != 0 {
@@ -79,5 +84,11 @@ func (s *sender) poll(now cca.Time) (p *queuedPacket, wake cca.Time, hasWake boo
 
 // dropStream removes the queued packets of the stream with the given SSRC.
 func (s *sender) dropStream(ssrc uint32) {
-	s.queue = slices.DeleteFunc(s.queue, func(p *queuedPacket) bool { return p.ssrc == ssrc })
+	s.queue = slices.DeleteFunc(s.queue, func(p *queuedPacket) bool {
+		if p.ssrc != ssrc {
+			return false
+		}
+		s.backlog -= p.queuedSize
+		return true
+	})
 }
