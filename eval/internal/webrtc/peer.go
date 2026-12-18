@@ -188,7 +188,7 @@ func RunSender(ctx context.Context, conn net.PacketConn, sig Signaler, gen synco
 			return configureCongestionControl(m, ir, pacer, cfg.feedback)
 		}
 	}
-	pc, mux, err := newPeerConnection(conn, cfg.feedback, 0, configure)
+	pc, mux, err := newPeerConnection(conn, cfg.feedback, 0, cfg.cca != "", configure)
 	if err != nil {
 		return err
 	}
@@ -335,7 +335,7 @@ func RunReceiver(ctx context.Context, conn net.PacketConn, sig Signaler, opts ..
 		opt(&cfg)
 	}
 	var stats ReceiverStats
-	pc, mux, err := newPeerConnection(conn, cfg.feedback, cfg.interval, nil)
+	pc, mux, err := newPeerConnection(conn, cfg.feedback, cfg.interval, true, nil)
 	if err != nil {
 		return stats, err
 	}
@@ -406,12 +406,14 @@ func RunReceiver(ctx context.Context, conn net.PacketConn, sig Signaler, opts ..
 
 // newPeerConnection creates a PeerConnection whose only ICE candidate is the
 // host candidate of conn. It registers RTCP report and fb feedback
-// interceptors but no NACK interceptors. If configure is not nil, it registers
+// interceptors but no NACK interceptors. With FeedbackCCFB, ccfbTWCCExt
+// registers the TWCC header extension. If configure is not nil, it registers
 // interceptors before these.
 func newPeerConnection(
 	conn net.PacketConn,
 	fb Feedback,
 	interval time.Duration,
+	ccfbTWCCExt bool,
 	configure func(*pionwebrtc.MediaEngine, *interceptor.Registry) error,
 ) (*pionwebrtc.PeerConnection, *ice.UDPMuxDefault, error) {
 	m := &pionwebrtc.MediaEngine{}
@@ -444,10 +446,12 @@ func newPeerConnection(
 		if err := pionwebrtc.ConfigureCongestionControlFeedbackWithOptions(m, ir, opts...); err != nil {
 			return nil, nil, err
 		}
-		if err := m.RegisterHeaderExtension(
-			pionwebrtc.RTPHeaderExtensionCapability{URI: ccapion.TransportCCURI}, pionwebrtc.RTPCodecTypeVideo,
-		); err != nil {
-			return nil, nil, err
+		if ccfbTWCCExt {
+			if err := m.RegisterHeaderExtension(
+				pionwebrtc.RTPHeaderExtensionCapability{URI: ccapion.TransportCCURI}, pionwebrtc.RTPCodecTypeVideo,
+			); err != nil {
+				return nil, nil, err
+			}
 		}
 	default:
 		return nil, nil, fmt.Errorf("webrtc: unknown feedback %d", fb)
