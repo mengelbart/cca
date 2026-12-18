@@ -23,6 +23,7 @@ type profile struct {
 	name   string
 	cca    string // cca controller name, empty for pion/bwe GCC
 	fb     webrtc.Feedback
+	legacy bool // pion/interceptor GCC
 	oracle bool // follow oracleShare of the link capacity without a controller
 }
 
@@ -36,6 +37,8 @@ var webrtcProfiles = []profile{
 	{name: "copa-ccfb", cca: "copa", fb: webrtc.FeedbackCCFB},
 	{name: "bwe-twcc", fb: webrtc.FeedbackTWCC},
 	{name: "bwe-ccfb", fb: webrtc.FeedbackCCFB},
+	{name: "legacy-twcc", fb: webrtc.FeedbackTWCC, legacy: true},
+	{name: "legacy-ccfb", fb: webrtc.FeedbackCCFB, legacy: true},
 	{name: "oracle", fb: webrtc.FeedbackTWCC, oracle: true},
 }
 
@@ -115,6 +118,8 @@ func testWebRTC(t *testing.T, p profile) {
 						steps[i] = webrtc.RateStep{At: s.At, Bitrate: int(oracleShare * s.Bitrate)}
 					}
 					opts = append(opts, webrtc.WithRateSchedule(linkStart, steps))
+				} else if p.legacy {
+					opts = append(opts, webrtc.WithLegacyGCC())
 				} else if ccaName != "" {
 					tr := newCCATracer(t)
 					defer tr.Close()

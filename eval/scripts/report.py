@@ -231,7 +231,7 @@ function render() {
   const groups = [];
   for (const p of ps) { const g = D.group[p]; if (groups.length && groups.at(-1)[0] === g) groups.at(-1)[1]++; else groups.push([g, 1]); }
   let h = '<thead><tr><th class=scen></th><th></th>' + groups.map(([g, n]) => `<th colspan=${n}>${g}</th>`).join('') + '</tr>';
-  h += '<tr><th class=scen>scenario</th><th>phase</th>' + ps.map(p => `<th>${p.replace(/^cc=\w+\//, '').replace(/^(gcc|copa|bwe)-/, '')}</th>`).join('') + '</tr></thead><tbody>';
+  h += '<tr><th class=scen>scenario</th><th>phase</th>' + ps.map(p => `<th>${p.replace(/^cc=\w+\//, '').replace(/^(gcc|copa|bwe|legacy)-/, '')}</th>`).join('') + '</tr></thead><tbody>';
   let prev = null;
   for (const [s, ph] of D.rows) {
     const first = s !== prev; prev = s;
