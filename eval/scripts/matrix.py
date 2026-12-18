@@ -26,7 +26,7 @@ FORMATS = {"cap": "{:.2f}", "target": "{:.2f}", "rx": "{:.2f}", "util": "{:.2f}"
            "undecodable": "{:.0f}", "freeze": "{:.0f}", "recovery": "{:.1f}"}
 
 
-CONTROLLERS = ["gcc", "copa", "bwe", "oracle", "reno"]
+CONTROLLERS = ["gcc", "copa", "bwe", "legacy", "oracle", "reno"]
 MODES = ["datagram", "datagram-deadline", "stream-per-frame", "stream-per-frame-deadline"]
 
 

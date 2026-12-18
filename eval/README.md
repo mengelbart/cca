@@ -37,6 +37,7 @@ controller has to perform well under the profiles it is deployed with, not under
 | `gcc-twcc`, `gcc-ccfb` | WebRTC (pion) | Batched reports with receive timestamps | Target for WebRTC |
 | `copa-twcc`, `copa-ccfb` | WebRTC (pion) | Batched reports with receive timestamps | Comparison |
 | `bwe-twcc`, `bwe-ccfb` | WebRTC (pion) | pion/bwe GCC | Baseline |
+| `legacy-twcc`, `legacy-ccfb` | WebRTC (pion) | Legacy GCC of pion/interceptor with its own pacer | Baseline |
 | `TestRoQ/cc=copa` | RoQ over QUIC (stands in for MoQ) | QUIC acks, RTT and ack delay only | Target for MoQ |
 | `TestRoQ/cc=gcc`, `TestRoQ/cc=reno` | RoQ over QUIC | QUIC acks | Comparison |
 | `oracle` | WebRTC (pion) | None, sends at 0.9 of the known link capacity | Delay floor |

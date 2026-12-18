@@ -55,6 +55,8 @@ func TestPeers(t *testing.T) {
 	}{
 		{name: "bwe-twcc", fb: FeedbackTWCC},
 		{name: "bwe-ccfb", fb: FeedbackCCFB},
+		{name: "legacy-twcc", fb: FeedbackTWCC, opts: []SenderOption{WithLegacyGCC()}},
+		{name: "legacy-ccfb", fb: FeedbackCCFB, opts: []SenderOption{WithLegacyGCC()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { testPeers(t, tc.fb, tc.opts...) })
 	}

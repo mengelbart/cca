@@ -16,7 +16,9 @@ import (
 	"github.com/pion/bwe/gcc"
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/cc"
 	"github.com/pion/interceptor/pkg/ccfb"
+	legacygcc "github.com/pion/interceptor/pkg/gcc"
 	"github.com/pion/interceptor/pkg/pacing"
 	"github.com/pion/interceptor/pkg/rtpfb"
 	"github.com/pion/interceptor/pkg/twcc"
@@ -41,6 +43,7 @@ type senderConfig struct {
 	feedback        Feedback
 	cca             string
 	tracer          cca.Tracer
+	legacyGCC       bool
 	rateSmoothing   ccapion.Option
 	onTargetBitrate func(bps int)
 	recorder        *netsimmedia.Recorder
@@ -93,6 +96,12 @@ func WithCCA(name string, tracer cca.Tracer) SenderOption {
 	return func(c *senderConfig) { c.cca, c.tracer = name, tracer }
 }
 
+// WithLegacyGCC makes the sender use the GCC implementation of
+// pion/interceptor with its own pacer instead of pion/bwe GCC.
+func WithLegacyGCC() SenderOption {
+	return func(c *senderConfig) { c.legacyGCC = true }
+}
+
 // WithRateSchedule makes the sender follow steps from start instead of
 // running a congestion controller. The pacer runs as for pion/bwe GCC.
 func WithRateSchedule(start time.Time, steps []RateStep) SenderOption {
@@ -138,6 +147,7 @@ func RunSender(ctx context.Context, conn net.PacketConn, sig Signaler, gen synco
 		driver     *syncodec.Driver
 		pc         *pionwebrtc.PeerConnection
 		onTarget   func(bps int)
+		legacy     *legacyGCC
 	)
 	var configure func(*pionwebrtc.MediaEngine, *interceptor.Registry) error
 	if s := cfg.schedule; s != nil {
@@ -177,6 +187,11 @@ func RunSender(ctx context.Context, conn net.PacketConn, sig Signaler, gen synco
 			ir.Add(ccaCtrl)
 			return nil
 		}
+	} else if cfg.legacyGCC {
+		legacy = &legacyGCC{onTarget: func(bps int) { onTarget(bps) }, last: initialBitrate}
+		configure = func(m *pionwebrtc.MediaEngine, ir *interceptor.Registry) error {
+			return legacy.configure(m, ir, cfg.feedback, initialBitrate, minBitrate, maxBitrate)
+		}
 	} else {
 		var err error
 		controller, err = gcc.NewSendSideController(initialBitrate, minBitrate, maxBitrate)
@@ -195,6 +210,9 @@ func RunSender(ctx context.Context, conn net.PacketConn, sig Signaler, gen synco
 	var feedback sync.WaitGroup
 	defer func() {
 		_ = pc.Close()
+		if legacy != nil {
+			legacy.stop()
+		}
 		feedback.Wait()
 		_ = mux.Close()
 	}()
@@ -530,6 +548,63 @@ func configureCongestionControl(m *pionwebrtc.MediaEngine, ir *interceptor.Regis
 		return nil
 	}
 	return pionwebrtc.ConfigureTWCCHeaderExtensionSender(m, ir)
+}
+
+// legacyGCC forwards the target bitrate of pion/interceptor's GCC to onTarget.
+type legacyGCC struct {
+	onTarget func(bps int)
+
+	mu        sync.Mutex
+	estimator cc.BandwidthEstimator
+	last      int
+	stopped   bool
+}
+
+// configure registers the GCC interceptor and, for FeedbackTWCC, TWCC sequence
+// numbers, in wire-to-track order.
+func (l *legacyGCC) configure(m *pionwebrtc.MediaEngine, ir *interceptor.Registry, fb Feedback, initial, lo, hi int) error {
+	f, err := cc.NewInterceptor(func() (cc.BandwidthEstimator, error) {
+		return legacygcc.NewSendSideBWE(
+			legacygcc.SendSideBWEInitialBitrate(initial),
+			legacygcc.SendSideBWEMinBitrate(lo),
+			legacygcc.SendSideBWEMaxBitrate(hi),
+		)
+	})
+	if err != nil {
+		return err
+	}
+	f.OnNewPeerConnection(func(_ string, e cc.BandwidthEstimator) {
+		l.mu.Lock()
+		l.estimator = e
+		l.mu.Unlock()
+		e.OnTargetBitrateChange(func(int) { l.update() })
+	})
+	ir.Add(f)
+	if fb != FeedbackTWCC {
+		return nil
+	}
+	return pionwebrtc.ConfigureTWCCHeaderExtensionSender(m, ir)
+}
+
+// update forwards the current target bitrate if it changed. The estimator
+// calls it from a new goroutine per change, in no particular order.
+func (l *legacyGCC) update() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stopped {
+		return
+	}
+	if bps := l.estimator.GetTargetBitrate(); bps != l.last {
+		l.last = bps
+		l.onTarget(bps)
+	}
+}
+
+// stop ends forwarding. onTarget is not called after it returns.
+func (l *legacyGCC) stop() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.stopped = true
 }
 
 // readFeedback reads RTCP from sender, feeds feedback reports into
