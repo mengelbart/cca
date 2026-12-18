@@ -178,3 +178,25 @@ func (e GCCDelayDetectorUpdated) Fields() []Field {
 	}
 	return f
 }
+
+// GCCDrainTestFinished is emitted by GCC after it lowered its rate during a
+// standing queue to find out whether other flows fill the queue.
+type GCCDrainTestFinished struct {
+	Result          string  // "own_queue", "foreign_queue" or "inconclusive"
+	CapacityKbps    float64 // acked rate at the start, the link capacity if Result is "own_queue"
+	StartQueueDelay time.Duration
+	EndQueueDelay   time.Duration
+	Duration        time.Duration
+}
+
+func (GCCDrainTestFinished) Name() string { return "gcc:drain_test_finished" }
+
+func (e GCCDrainTestFinished) Fields() []Field {
+	return []Field{
+		{"result", e.Result},
+		{"capacity_kbps", e.CapacityKbps},
+		{"start_queue_delay", e.StartQueueDelay},
+		{"end_queue_delay", e.EndQueueDelay},
+		{"duration", e.Duration},
+	}
+}

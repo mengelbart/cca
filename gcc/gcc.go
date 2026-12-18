@@ -49,6 +49,12 @@ const (
 	gccFastProbeInc                         = 2.0                  // per second, once a probe confirmed more capacity
 	gccForeignQueueMin                      = time.Second          // standing queue duration before a refill to the capacity from before
 	gccQueueDrainMin                        = 5 * time.Millisecond // queueing delay decrease per RTT that counts as draining
+	gccDrainTestFactor                      = 0.8                  // send rate during a drain test, of the acked rate
+	gccDrainTestMin                         = 300 * time.Millisecond
+	gccDrainTestInterval                    = 5 * time.Second // minimum time between drain tests, doubled after each one that found a foreign queue
+	gccDrainTestMaxBackoff                  = 3               // doublings of gccDrainTestInterval
+	gccDrainTestLow                         = 0.7             // of the expected drain: below, other flows fill the queue
+	gccDrainTestHigh                        = 2.0             // of the expected drain: above, other flows reduced their rate
 )
 
 type rateControlState uint8
@@ -64,6 +70,13 @@ const (
 	StateIncrease = "increase"
 	StateHold     = "hold"
 	StateDecrease = "decrease"
+)
+
+// Results reported in cca.GCCDrainTestFinished.
+const (
+	DrainTestOwnQueue     = "own_queue"
+	DrainTestForeignQueue = "foreign_queue"
+	DrainTestInconclusive = "inconclusive"
 )
 
 type rttSample struct {
@@ -112,6 +125,27 @@ func (w *rateWindow) Rate(now cca.Time) pacer.Bandwidth {
 		return 0
 	}
 	return pacer.BandwidthFromDelta(w.total, span)
+}
+
+// DeliveryRate returns the rate between the first and the last complete sample
+// in the window. The sample at now may still grow, and the bytes of the first
+// one were delivered before it. Unlike Rate, it is accurate for samples batched
+// by periodic feedback. It returns 0 if the samples span less than
+// gccMinAckedRateSpan.
+func (w *rateWindow) DeliveryRate(now cca.Time) pacer.Bandwidth {
+	last, total := len(w.samples)-1, w.total
+	if last >= 0 && w.samples[last].t == now {
+		total -= w.samples[last].bytes
+		last--
+	}
+	if last < 1 {
+		return 0
+	}
+	span := w.samples[last].t.Sub(w.samples[0].t)
+	if span < gccMinAckedRateSpan {
+		return 0
+	}
+	return pacer.BandwidthFromDelta(total-w.samples[0].bytes, span)
 }
 
 // Sender is a delay-based rate controller modeled after Google Congestion Control
@@ -171,6 +205,7 @@ type Sender struct {
 	drainRefDelay time.Duration
 	drainRefTime  cca.Time
 	hasDrainRef   bool
+	drainTest     drainTest
 	// Capacity to refill to after a standing queue disappeared, -1 if none.
 	recoverCapacity float64
 	// Capacity estimate (kbit/s) before the current probe, -1 if not probing.
@@ -459,6 +494,11 @@ func (c *Sender) updateDelayRate(now cca.Time) {
 		}
 		c.queueRefCapacity = -1
 	}
+	if c.drainTest.running {
+		c.updateDrainTest(now)
+		c.lastUpdate, c.hasUpdate = now, true
+		return
+	}
 	queueDelay, _ := c.queueDelay()
 	if srtt := c.rttStats.SmoothedRTT(); !c.hasDrainRef || now.Sub(c.drainRefTime) >= srtt {
 		c.queueDraining = c.hasDrainRef && queueDelay < c.drainRefDelay-gccQueueDrainMin
@@ -571,6 +611,11 @@ func (c *Sender) updateDelayRate(now cca.Time) {
 			if floor := pacer.Bandwidth(gccStandingQueueShare * c.queueRefCapacity * 1000 / scale); newRate < floor {
 				newRate = floor
 				c.queueFloorHit = true
+				if delivered := c.acked.DeliveryRate(now); delivered > 0 && c.canStartDrainTest(now, delivered) {
+					c.capacityAvg, c.capacityVar, c.capacityQueued = oldAvg, oldVar, oldQueued
+					c.startDrainTest(now, delivered)
+					return
+				}
 			}
 		}
 		if newRate < c.delayRate {

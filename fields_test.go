@@ -8,6 +8,7 @@ import (
 var (
 	_ FieldsEvent = CopaUpdated{}
 	_ FieldsEvent = GCCDelayDetectorUpdated{}
+	_ FieldsEvent = GCCDrainTestFinished{}
 )
 
 func keys(fs []Field) []string {
