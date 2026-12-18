@@ -54,6 +54,7 @@ func mediaScenarios() []scenario {
 		{At: 10 * time.Second, Bitrate: bw},
 	}
 	stepUp := []ratelimit.Step{{At: 40 * time.Second, Bitrate: bw}}
+	drop := []ratelimit.Step{{At: 20 * time.Second, Bitrate: 320_000}}
 	// RFC 8867 Sections 4.2, 4.3, and 5.1 define the staircase profile.
 	// The encoder maximum exceeds the RFC's 1.5 Mbit/s to fill the 2.5 Mbit/s step.
 	staircaseBW := float64(1_000_000) // bit/s
@@ -199,6 +200,15 @@ func mediaScenarios() []scenario {
 			backward: pathFactoryFunc(owd, bw, 5000, bdp, false),
 			duration: 60 * time.Second,
 			link:     append([]ratelimit.Step{{Bitrate: bw / 2}}, stepUp...),
+		},
+		{
+			name:             "drop,queue=200ms,fb=50ms",
+			desc:             "Capacity drops from 1.25 Mbit/s to 320 kbit/s at 20 s, 40 ms RTT, drop-tail queue of 8 kB (200 ms after the drop), WebRTC feedback every 50 ms, WebRTC only",
+			forward:          steppedPathFactory(owd, bw, 5000, 8_000, drop),
+			backward:         pathFactoryFunc(owd, bw, 5000, bdp, false),
+			duration:         80 * time.Second,
+			link:             append([]ratelimit.Step{{Bitrate: bw}}, drop...),
+			feedbackInterval: 50 * time.Millisecond,
 		},
 		{
 			name:             "60s,rate=3Mbps,fb=50ms",
