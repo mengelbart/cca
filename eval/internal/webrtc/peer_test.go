@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -47,6 +48,19 @@ func (s *testSignaler) Receive(ctx context.Context) (pionwebrtc.SessionDescripti
 }
 
 func TestPeers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fb   Feedback
+		opts []SenderOption
+	}{
+		{name: "bwe-twcc", fb: FeedbackTWCC},
+		{name: "bwe-ccfb", fb: FeedbackCCFB},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testPeers(t, tc.fb, tc.opts...) })
+	}
+}
+
+func testPeers(t *testing.T, fb Feedback, opts ...SenderOption) {
 	synctest.Test(t, func(t *testing.T) {
 		owd := 20 * time.Millisecond
 		bitrate := 1_000_000
@@ -67,14 +81,20 @@ func TestPeers(t *testing.T) {
 		var stats ReceiverStats
 		var receiverErr error
 		wg.Go(func() {
-			stats, receiverErr = RunReceiver(ctx, receiverConn, receiverSig)
+			stats, receiverErr = RunReceiver(ctx, receiverConn, receiverSig, WithReceiverFeedback(fb))
 		})
 		gen, err := syncodec.NewPerfectGenerator(syncodec.WithInitialTargetBitrate(bitrate))
 		require.NoError(t, err)
-		assert.NoError(t, RunSender(ctx, senderConn, senderSig, gen, 5*time.Second))
+		var targets atomic.Int64
+		opts := append([]SenderOption{
+			WithFeedback(fb),
+			WithTargetBitrateHandler(func(int) { targets.Add(1) }),
+		}, opts...)
+		assert.NoError(t, RunSender(ctx, senderConn, senderSig, gen, 5*time.Second, opts...))
 		wg.Wait()
 
 		assert.NoError(t, receiverErr)
+		assert.Greater(t, targets.Load(), int64(10), "target bitrate updates")
 		assert.Greater(t, stats.Packets, 100)
 		assert.Greater(t, stats.Bytes, 5*bitrate/8/2)
 		t.Logf("received %d packets, %d bytes", stats.Packets, stats.Bytes)
