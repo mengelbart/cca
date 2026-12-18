@@ -149,13 +149,13 @@ func traceGCC(t *testing.T, f *sim.Flow) {
 	if os.Getenv("GCC_TRACE") == "" {
 		return
 	}
-	c := f.CC.(*Sender)
 	next := time.Duration(0)
 	f.Debug = func(now time.Duration) {
 		if now < next {
 			return
 		}
 		next = now + 100*time.Millisecond
+		c := f.CC.(*Sender) // sim.Run replaces CC if FeedbackInterval is set
 		d, _ := c.queueDelay()
 		t.Logf("%5.2fs rate %4.0f cap %4.0f±%3.0f q %3dms %s ref %4.0f qref %4.0f drain %v", now.Seconds(), float64(c.delayRate)/1000, c.capacityAvg, c.capacityStdOrZero(), d.Milliseconds(), c.lastState, c.refCapacity, c.queueRefCapacity, c.queueDraining)
 	}
