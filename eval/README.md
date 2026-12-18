@@ -127,6 +127,7 @@ Each scenario has a one-line description in `scenario_test.go`, which the tests 
 | `60s,rate=3Mbps,fb=50ms` | 60 s | 3 Mbit/s, 40 ms RTT, 100 ms queue, WebRTC feedback every 50 ms, Copa underuse, WebRTC only |
 | `step,bdp=1` | 15 s | Capacity halves from 5 to 10 s, stale capacity estimate after the rise |
 | `step-up,bdp=1` | 60 s | Capacity doubles from 0.625 to 1.25 Mbit/s at 40 s, stale capacity estimate |
+| `drop,queue=200ms,fb=50ms` | 80 s | Capacity drops from 1.25 Mbit/s to 320 kbit/s at 20 s, own standing queue, WebRTC only (#43) |
 | `staircase,forwardOWD=50ms` and `100ms` | 100 s | RFC 8867 staircase, 300 ms queue |
 | `reno-20s,bdp=1`, `reno-20s,bdp=10` | 20 s | QUIC Reno from 5 to 15 s, recovery after it leaves (#37) |
 | `reno-60s,bdp=2`, `reno-60s,bdp=10` | 60 s | QUIC Reno from 20 to 40 s, starvation (#32) |
