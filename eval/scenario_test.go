@@ -55,6 +55,7 @@ func mediaScenarios() []scenario {
 	}
 	stepUp := []ratelimit.Step{{At: 40 * time.Second, Bitrate: bw}}
 	// RFC 8867 Sections 4.2, 4.3, and 5.1 define the staircase profile.
+	// The encoder maximum exceeds the RFC's 1.5 Mbit/s to fill the 2.5 Mbit/s step.
 	staircaseBW := float64(1_000_000) // bit/s
 	// Size the fixed byte queue for 300 ms of traffic at the reference rate.
 	staircaseQueue := int(staircaseBW / 8 * (300 * time.Millisecond).Seconds())
@@ -62,6 +63,7 @@ func mediaScenarios() []scenario {
 	staircaseEncoder := []syncodec.Option{
 		syncodec.WithInitialTargetBitrate(150_000),
 		syncodec.WithReactionLatency(100 * time.Millisecond),
+		syncodec.WithRateRange(150_000, 15_000_000),
 	}
 	staircase := []ratelimit.Step{
 		{At: 40 * time.Second, Bitrate: 2.5 * staircaseBW},
@@ -129,7 +131,7 @@ func mediaScenarios() []scenario {
 		},
 		{
 			name:           "staircase,forwardOWD=50ms,queue=300ms",
-			desc:           "RFC 8867 staircase 1, 2.5, 0.6, 1 Mbit/s every 20 s from 40 s, 50 ms forward delay, 300 ms queue",
+			desc:           "RFC 8867 staircase 1, 2.5, 0.6, 1 Mbit/s every 20 s from 40 s, 50 ms forward delay, 300 ms queue, encoder up to 15 Mbit/s (RFC 1.5)",
 			forward:        steppedPathFactory(50*time.Millisecond, staircaseBW, 5000, staircaseQueue, staircase),
 			backward:       staircaseBackward,
 			duration:       100 * time.Second,
@@ -138,7 +140,7 @@ func mediaScenarios() []scenario {
 		},
 		{
 			name:           "staircase,forwardOWD=100ms,queue=300ms",
-			desc:           "RFC 8867 staircase 1, 2.5, 0.6, 1 Mbit/s every 20 s from 40 s, 100 ms forward delay, 300 ms queue",
+			desc:           "RFC 8867 staircase 1, 2.5, 0.6, 1 Mbit/s every 20 s from 40 s, 100 ms forward delay, 300 ms queue, encoder up to 15 Mbit/s (RFC 1.5)",
 			forward:        steppedPathFactory(100*time.Millisecond, staircaseBW, 5000, staircaseQueue, staircase),
 			backward:       staircaseBackward,
 			duration:       100 * time.Second,

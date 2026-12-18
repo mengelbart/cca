@@ -30,7 +30,9 @@ def scenario_type(scenario):
 
 
 def encoder_max(scenario):
-    return 15.0 if "rate=10Mbps" in scenario or "rate=3Mbps" in scenario else ENCODER_MAX
+    """Encoder maximum in Mbit/s, scenario may also be a full test name."""
+    fast = ("staircase", "rate=10Mbps", "rate=3Mbps")
+    return 15.0 if any(f in scenario for f in fast) else ENCODER_MAX
 
 
 def base_owd(scenario):
