@@ -60,11 +60,12 @@ runs, so a single unlucky run does not flip it. `scripts/rating.py` implements t
 results and still a draft.
 
 Utilization is measured against the usable rate, the minimum of the capacity and the encoder's
-maximum rate (1.5 Mbit/s, 15 Mbit/s in `rate=3Mbps` and `rate=10Mbps`). The delay limits are
-margins on the p95 frame delay over the floor, the median p95 of the `oracle` profile in the
-same scenario phase. The oracle follows the link capacity without queuing, so its delay is the
-path delay plus what the frames add by their size and pacing, about 30 to 55 ms above the
-one-way delay at p95. Without oracle runs the floor falls back to the one-way delay plus 50 ms.
+maximum rate (1.5 Mbit/s, 15 Mbit/s in `rate=3Mbps`, `rate=10Mbps` and the staircases). The
+delay limits are margins on the p95 frame delay over the floor, the median p95 of the `oracle`
+profile in the same scenario phase. The oracle follows the link capacity without queuing, so its
+delay is the path delay plus what the frames add by their size and pacing, about 30 to 55 ms
+above the one-way delay at p95. Without oracle runs the floor falls back to the one-way delay
+plus 50 ms.
 The limits do not depend on the buffer depth, so a controller that fills a deep drop-tail queue
 fails even though the queue bounds its delay. During Reno the oracle does not back off and sees
 the full queue, so the floor holds Reno's queuing delay and the margins count only the delay a
@@ -97,9 +98,7 @@ since a ramp of 2 s lowers it by up to 0.2 in a 5 s phase.
 | | after Reno | recovery <= 2 s and util >= 0.7 | recovery <= 5 s and util >= 0.6 |
 | Loss (`loss=*`) | whole run | util >= 0.8 and p95 <= floor + 100 ms | util >= 0.6 and p95 <= floor + 300 ms |
 
-The RoQ profiles use the same floor and margins as WebRTC. Where the queue stays empty, in the
-2.5 Mbit/s staircase step, RoQ's p95 matches GCC over WebRTC in every mode, so the WebRTC
-oracle holds for RoQ as well.
+The RoQ profiles use the same floor and margins as WebRTC.
 
 The deadline variants drop frames older than 200 ms at the sender, and the p95 counts only
 received frames, so it hides part of the delay. Compare a deadline variant only together with
