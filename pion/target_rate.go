@@ -1,9 +1,54 @@
 package pion
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // defaultRateSmoothing is the default weight of a new rate sample.
 const defaultRateSmoothing = 0.2
+
+const (
+	// backlogHigh is the send queue delay that starts a drain. It exceeds the
+	// delay of a single keyframe at low rates.
+	backlogHigh = 500 * time.Millisecond
+	// backlogLow is the send queue delay that ends a drain.
+	backlogLow = 50 * time.Millisecond
+	// backlogDrainTime is the time in which a drain aims to empty the send queue.
+	backlogDrainTime = time.Second
+	// minBacklogShare is the lowest share of the target rate during a drain.
+	minBacklogShare = 0.3
+)
+
+// backlogDrain lowers the target rate while the send queue drains. The share
+// only decreases during a drain, since encoders can answer rate changes with
+// keyframes that refill the queue.
+type backlogDrain struct {
+	active bool
+	share  float64 // valid if active
+}
+
+// update returns the share of the target rate left for the encoder with
+// backlog bytes queued at the pacing rate in bit/s. A zero rate means the
+// rate is unknown and leaves the share unchanged.
+func (d *backlogDrain) update(backlog int, rate uint64) float64 {
+	if rate > 0 {
+		delay := float64(backlog) * 8 / float64(rate) // s
+		switch {
+		case !d.active && delay > backlogHigh.Seconds():
+			d.active, d.share = true, 1
+		case d.active && delay < backlogLow.Seconds():
+			d.active = false
+		}
+		if d.active {
+			d.share = min(d.share, max(1-delay/backlogDrainTime.Seconds(), minBacklogShare))
+		}
+	}
+	if !d.active {
+		return 1
+	}
+	return d.share
+}
 
 // rateSmoother is an exponentially weighted moving average of a rate.
 type rateSmoother struct {
@@ -50,22 +95,24 @@ func WithTargetRateCallback(f func(rate uint64)) Option {
 
 // TargetRate returns the smoothed target rate for the encoder in bit/s, or 0
 // if unknown. Before the first feedback, it is the controller's initial rate.
+// It is lower than the controller's rate while a large send queue drains.
 func (c *Controller) TargetRate() uint64 {
 	c.rateMu.Lock()
 	defer c.rateMu.Unlock()
 	return c.lastRate
 }
 
-// updateTargetRate samples the controller's pacing rate, smooths it and
-// reports whether the result changed. The caller must hold c.mu and passes a
-// changed rate to notifyRate after releasing it.
+// updateTargetRate samples the controller's pacing rate, smooths it, lowers it
+// during a backlog drain and reports whether the result changed. The caller
+// must hold c.mu and passes a changed rate to notifyRate after releasing it.
 func (c *Controller) updateTargetRate() (rate uint64, changed bool) {
-	smoothed := c.rate.update(c.sender.cc.PacingRate())
+	pacing := c.sender.cc.PacingRate()
+	rate = uint64(c.drain.update(c.sender.backlog, pacing) * float64(c.rate.update(pacing)))
 	c.rateMu.Lock()
 	defer c.rateMu.Unlock()
-	changed = smoothed != c.lastRate
-	c.lastRate = smoothed
-	return smoothed, changed
+	changed = rate != c.lastRate
+	c.lastRate = rate
+	return rate, changed
 }
 
 // notifyRate calls the target rate callback, if any.

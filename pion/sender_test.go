@@ -210,3 +210,27 @@ func TestSenderDropStream(t *testing.T) {
 		t.Fatal("dropped packet sent")
 	}
 }
+
+func TestSenderBacklog(t *testing.T) {
+	s, _ := newTestSender(newFakeController(), 3)
+	a, b, c := packet(1, 0, 5, 100), packet(2, 0, 0, 200), packet(1, 1, 5, 300)
+	sizes := []int{a.size(), b.size(), c.size()}
+	for _, p := range []*queuedPacket{a, b, c, packet(1, 2, 5, 400)} { // the last exceeds the limit
+		s.enqueue(p)
+	}
+	if want := sizes[0] + sizes[1] + sizes[2]; s.backlog != want {
+		t.Fatalf("backlog %d, want %d", s.backlog, want)
+	}
+	mustPoll(t, s, 0)
+	if want := sizes[1] + sizes[2]; s.backlog != want {
+		t.Fatalf("backlog %d after poll, want %d", s.backlog, want)
+	}
+	s.dropStream(1)
+	if s.backlog != sizes[1] {
+		t.Fatalf("backlog %d after dropStream, want %d", s.backlog, sizes[1])
+	}
+	mustPoll(t, s, 0)
+	if s.backlog != 0 {
+		t.Fatalf("backlog %d with an empty queue", s.backlog)
+	}
+}

@@ -91,6 +91,7 @@ type Controller struct {
 	bound  bool
 	fbconv rtcpfb.Converter
 	rate   rateSmoother
+	drain  backlogDrain
 	onRate func(rate uint64)
 
 	rateMu   sync.Mutex
