@@ -51,10 +51,13 @@ const (
 	gccQueueDrainMin                        = 5 * time.Millisecond // queueing delay decrease per RTT that counts as draining
 	gccDrainTestFactor                      = 0.8                  // send rate during a drain test, of the acked rate
 	gccDrainTestMin                         = 300 * time.Millisecond
-	gccDrainTestInterval                    = 5 * time.Second // minimum time between drain tests, doubled after each one that found a foreign queue
-	gccDrainTestMaxBackoff                  = 3               // doublings of gccDrainTestInterval
-	gccDrainTestLow                         = 0.7             // of the expected drain: below, other flows fill the queue
-	gccDrainTestHigh                        = 2.0             // of the expected drain: above, other flows reduced their rate
+	gccDrainTestMinDelay                    = 50 * time.Millisecond // shorter queues are not tested
+	gccDrainTestMinPackets                  = 3                     // expected drain in packets before it is rated
+	gccDrainTestHold                        = time.Second           // time a quickly drained queue has to stay empty
+	gccDrainTestInterval                    = 5 * time.Second       // minimum time between drain tests, doubled after each one that found a foreign queue
+	gccDrainTestMaxBackoff                  = 3                     // doublings of gccDrainTestInterval
+	gccDrainTestLow                         = 0.7                   // of the expected drain: below, other flows fill the queue
+	gccDrainTestHigh                        = 2.0                   // of the expected drain: above, other flows reduced their rate
 )
 
 type rateControlState uint8
@@ -424,6 +427,10 @@ func (c *Sender) addMinRTT(now cca.Time, rtt time.Duration) {
 		c.minRTTs = c.minRTTs[:len(c.minRTTs)-1]
 	}
 	c.minRTTs = append(c.minRTTs, rttSample{t: now, rtt: rtt})
+	if c.drainTest.running {
+		// A higher base RTT would pass for a drained queue.
+		return
+	}
 	i := 0
 	for i < len(c.minRTTs)-1 && now.Sub(c.minRTTs[i].t) > gccMinRTTWindow {
 		i++

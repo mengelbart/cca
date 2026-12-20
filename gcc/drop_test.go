@@ -31,35 +31,96 @@ func newTracedGCCFlow(t *testing.T, feedbackInterval time.Duration) (*sim.Flow, 
 }
 
 // TestSimLargeStepDown checks that a single flow drains its queue after the
-// capacity drops and keeps using the link.
+// capacity drops, keeps using the link and doesn't raise its target far above it.
 func TestSimLargeStepDown(t *testing.T) {
 	const step = 20 * time.Second
-	for _, tc := range []struct {
-		after  uint64
-		maxP95 float64
-	}{
-		{750_000, 60}, {600_000, 80}, {450_000, 100}, {320_000, 140},
-	} {
-		t.Run(fmt.Sprintf("%d kbit/s", tc.after/1000), func(t *testing.T) {
-			link := &sim.Link{
-				Rate: func(now time.Duration) uint64 {
-					if now < step {
-						return 1_250_000
+	for _, interval := range []time.Duration{0, 50 * time.Millisecond} {
+		for _, tc := range []struct {
+			after  uint64
+			buffer time.Duration
+			maxP95 float64
+		}{
+			{750_000, 200 * time.Millisecond, 60},
+			{600_000, 200 * time.Millisecond, 80},
+			{450_000, 200 * time.Millisecond, 100},
+			{320_000, 200 * time.Millisecond, 140},
+			{450_000, 80 * time.Millisecond, 70},
+			{450_000, 120 * time.Millisecond, 100},
+			{320_000, 400 * time.Millisecond, 140},
+		} {
+			t.Run(fmt.Sprintf("feedback %v, %d kbit/s, buffer %v", interval, tc.after/1000, tc.buffer), func(t *testing.T) {
+				link := &sim.Link{
+					Rate: func(now time.Duration) uint64 {
+						if now < step {
+							return 1_250_000
+						}
+						return tc.after
+					},
+					Buffer: int(float64(tc.after) / 8 * tc.buffer.Seconds()),
+					OWD:    20 * time.Millisecond,
+				}
+				f, tests := newTracedGCCFlow(t, interval)
+				var maxTarget uint64
+				trace := f.Debug
+				f.Debug = func(now time.Duration) {
+					if trace != nil {
+						trace(now)
 					}
-					return tc.after
-				},
-				Buffer: int(tc.after / 8 / 5), // 200 ms
-				OWD:    20 * time.Millisecond,
-			}
-			f, tests := newTracedGCCFlow(t, 50*time.Millisecond)
-			res := sim.Run(link, []*sim.Flow{f}, []time.Duration{step, step + 5*time.Second, step + 10*time.Second, step + 20*time.Second, step + 40*time.Second})
-			t.Logf("phases 0-5 | 5-10 | 10-20 | 20-40 s after the drop: rate %.2f Mbit/s, p95 %.0f ms, drain tests %v", res.Rate[0], res.P95[0], tests)
-			for i := 1; i < 4; i++ {
-				greater(t, res.Rate[0][i]*1e6/float64(tc.after), 0.9)
-				less(t, res.P95[0][i], tc.maxP95)
-			}
-		})
+					if now >= step+5*time.Second {
+						maxTarget = max(maxTarget, f.CC.PacingRate())
+					}
+				}
+				res := sim.Run(link, []*sim.Flow{f}, []time.Duration{step, step + 5*time.Second, step + 10*time.Second, step + 20*time.Second, step + 40*time.Second})
+				t.Logf("phases 0-5 | 5-10 | 10-20 | 20-40 s after the drop: rate %.2f Mbit/s, p95 %.0f ms, max target %.2f Mbit/s, drain tests %v", res.Rate[0], res.P95[0], float64(maxTarget)/1e6, tests)
+				less(t, float64(maxTarget)/float64(tc.after), 1.35)
+				for i := 1; i < 4; i++ {
+					greater(t, res.Rate[0][i]*1e6/float64(tc.after), 0.9)
+					less(t, res.P95[0][i], tc.maxP95)
+				}
+			})
+		}
 	}
+}
+
+// TestSimStepDownLongQueue checks that the first drain test recognizes the own
+// queue if it is much longer than the base RTT, with RTT samples only.
+func TestSimStepDownLongQueue(t *testing.T) {
+	const runs = 40
+	for i := range runs {
+		step := 20*time.Second + time.Duration(i)*170*time.Millisecond
+		link := &sim.Link{
+			Rate: func(now time.Duration) uint64 {
+				if now < step {
+					return 2_500_000
+				}
+				return 600_000
+			},
+			Buffer: 37_500, // 500 ms after the drop
+			OWD:    50 * time.Millisecond,
+		}
+		f, tests := newTracedGCCFlow(t, 0)
+		f.ReceiveTimestamps = false
+		res := sim.Run(link, []*sim.Flow{f}, []time.Duration{step, step + 5*time.Second, step + 20*time.Second})
+		t.Logf("phases 0-5 | 5-20 s after the drop: rate %.2f Mbit/s, p95 %.0f ms, drain tests %v", res.Rate[0], res.P95[0], tests)
+		eq(t, 0, tests[DrainTestForeignQueue])
+		eq(t, 0, tests[DrainTestInconclusive])
+		greater(t, res.Rate[0][1]/0.6, 0.9)
+		less(t, res.P95[0][1], 200)
+	}
+}
+
+// TestBaseRTTDuringDrainTest checks that the base RTT doesn't expire while a
+// drain test runs.
+func TestBaseRTTDuringDrainTest(t *testing.T) {
+	c, _ := newTestSender()
+	c.addMinRTT(testStart, 40*time.Millisecond)
+	c.drainTest.running = true
+	later := testStart.Add(gccMinRTTWindow + time.Second)
+	c.addMinRTT(later, 300*time.Millisecond)
+	eq(t, 40*time.Millisecond, c.baseRTT())
+	c.drainTest.running = false
+	c.addMinRTT(later.Add(time.Millisecond), 310*time.Millisecond)
+	eq(t, 300*time.Millisecond, c.baseRTT())
 }
 
 // TestSimDrainTestReno checks that GCC doesn't take the queue of a Reno flow
@@ -94,7 +155,7 @@ func TestSimDrainTestReno(t *testing.T) {
 				}
 				t.Logf("phases +0-10 | +10-stop | stop+0-10 s: gcc %.2f, reno %.2f Mbit/s, gcc p95 %.0f ms, drain tests %v", gccRate, renoRate, p95, results)
 				eq(t, 0, results[DrainTestOwnQueue])
-				if bdps > 2 { // shorter queues are not tested
+				if bdps > 2 { // shorter queues may not be tested
 					greater(t, float64(results[DrainTestForeignQueue]), 0)
 				}
 				greater(t, gccRate[0], 0.35)
