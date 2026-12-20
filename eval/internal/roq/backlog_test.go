@@ -47,29 +47,6 @@ func TestStreamBacklog(t *testing.T) {
 	}
 }
 
-func TestBacklogDrain(t *testing.T) {
-	const rate = 800_000 // 100 bytes per ms
-	var d backlogDrain
-	for i, step := range []struct {
-		backlog int
-		rate    float64
-		want    float64
-	}{
-		{0, rate, 1},
-		{50_000, rate, 1},   // at the threshold
-		{60_000, rate, 0.4}, // drain starts
-		{30_000, rate, 0.4}, // not raised while draining
-		{200_000, rate, minBacklogShare},
-		{0, 0, minBacklogShare}, // unknown rate
-		{4_900, rate, 1},        // drained
-		{30_000, rate, 1},       // below the threshold
-	} {
-		if got := d.update(step.backlog, step.rate); math.Abs(got-step.want) > 1e-9 {
-			t.Fatalf("step %d: share %v, want %v", i, got, step.want)
-		}
-	}
-}
-
 type pacingStats uint64
 
 func (p pacingStats) ConnectionStats() quic.ConnectionStats {

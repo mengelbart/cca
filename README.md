@@ -18,6 +18,7 @@ rtpcc/          RTP sender bookkeeping and send gating, independent of the RTP s
 copa/           Copa, for QUIC
 gcc/            GCC (sender-side RTT variant), including the trendline
 registry/       creates controllers by name
+internal/backlog/  lowers the encoder target rate while a send queue drains
 internal/sim/   transport-free simulator for the copa and gcc tests, with Reno as cross traffic
 pion/           pion interceptor, separate go.mod (in progress: send path only)
 ```

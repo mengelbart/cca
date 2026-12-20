@@ -2,23 +2,10 @@ package roq
 
 import (
 	"sync"
-	"time"
 
 	"github.com/quic-go/quic-go/qlog"
 	"github.com/quic-go/quic-go/qlogwriter"
 	"github.com/quic-go/quic-go/quicvarint"
-)
-
-const (
-	// backlogHigh is the send queue delay that starts a drain. It exceeds the
-	// delay of a single keyframe at low rates.
-	backlogHigh = 500 * time.Millisecond
-	// backlogLow is the send queue delay that ends a drain.
-	backlogLow = 50 * time.Millisecond
-	// backlogDrainTime is the time in which a drain aims to empty the send queue.
-	backlogDrainTime = time.Second
-	// minBacklogShare is the lowest share of the target rate during a drain.
-	minBacklogShare = 0.3
 )
 
 // sendBacklog counts the bytes that wait at the sender, including the packets
@@ -141,34 +128,4 @@ func (b *streamBacklog) size() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.bytes
-}
-
-// backlogDrain lowers the target rate while the send queue drains. The share
-// only decreases during a drain, since encoders can answer rate changes with
-// keyframes that refill the queue.
-type backlogDrain struct {
-	active bool
-	share  float64 // valid if active
-}
-
-// update returns the share of the target rate left for the encoder with
-// backlog bytes queued at rate in bit/s. A zero rate means the rate is
-// unknown and leaves the share unchanged.
-func (d *backlogDrain) update(backlog int, rate float64) float64 {
-	if rate > 0 {
-		delay := float64(backlog) * 8 / rate // s
-		switch {
-		case !d.active && delay > backlogHigh.Seconds():
-			d.active, d.share = true, 1
-		case d.active && delay < backlogLow.Seconds():
-			d.active = false
-		}
-		if d.active {
-			d.share = min(d.share, max(1-delay/backlogDrainTime.Seconds(), minBacklogShare))
-		}
-	}
-	if !d.active {
-		return 1
-	}
-	return d.share
 }
