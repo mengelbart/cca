@@ -213,6 +213,25 @@ func TestBacklogSendRateBounded(t *testing.T) {
 	eq(t, 1.0, c.sendScale(now.Add(2*gccBacklogGrace)))
 }
 
+// ACK-only packets are sent without pacing, so their rate can exceed the target.
+func TestAckOnlyPacketsDoNotBlockSending(t *testing.T) {
+	c, _ := newTestSender()
+	c.delayRate = gccMinRate
+	now := testStart
+	// 116 kbit/s of ACKs at a target rate of 50 kbit/s
+	for seq := range uint64(5000) {
+		c.OnPacketSent(now, seq, 29, false)
+		now = now.Add(2 * time.Millisecond)
+	}
+	ready := now
+	if at, ok := c.TimeUntilSend(); ok && at.After(now) {
+		ready = at
+	}
+	// the pacer may still wait for a packet's worth of budget
+	less(t, ready.Sub(now).Seconds(), 0.1)
+	eq(t, true, c.HasPacingBudget(ready))
+}
+
 func TestBacklogDetectedWithLateWakeups(t *testing.T) {
 	c, _ := newTestSender()
 	now := testStart

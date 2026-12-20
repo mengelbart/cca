@@ -321,9 +321,10 @@ func (c *Sender) refillRateBudget(now cca.Time) {
 
 func (c *Sender) OnPacketSent(sentTime cca.Time, seq uint64, bytes int, inFlight bool) {
 	c.refillRateBudget(sentTime)
-	c.rateBudget -= float64(bytes)
 	c.pacer.SentPacket(sentTime, bytes, c.pacerRate())
 	if inFlight {
+		// ACK-only packets bypass pacing and could build up an unbounded deficit.
+		c.rateBudget -= float64(bytes)
 		c.largestSent = seq
 		c.hasLargestSent = true
 	}
