@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/mengelbart/cca"
+	"github.com/mengelbart/cca/internal/backlog"
 	"github.com/mengelbart/cca/pion/rtcpfb"
 	"github.com/mengelbart/cca/registry"
 	"github.com/mengelbart/cca/rtpcc"
@@ -91,7 +92,7 @@ type Controller struct {
 	bound  bool
 	fbconv rtcpfb.Converter
 	rate   rateSmoother
-	drain  backlogDrain
+	drain  backlog.Drain
 	onRate func(rate uint64)
 
 	rateMu   sync.Mutex

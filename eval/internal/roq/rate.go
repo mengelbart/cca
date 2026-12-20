@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/mengelbart/cca/internal/backlog"
 	"github.com/quic-go/quic-go"
 )
 
@@ -51,7 +52,7 @@ type quicRateEstimator struct {
 	// backlog, if set, returns the bytes waiting at the sender. drain lowers
 	// the target rate while they are many.
 	backlog func() int
-	drain   backlogDrain
+	drain   backlog.Drain
 
 	smoothed float64
 	hasRate  bool
@@ -106,7 +107,7 @@ func (e *quicRateEstimator) backlogShare(rate float64) float64 {
 	if e.backlog == nil {
 		return 1
 	}
-	return e.drain.update(e.backlog(), rate)
+	return e.drain.Update(e.backlog(), uint64(rate))
 }
 
 // smooth adds target to the rate EWMA and returns the new average.
