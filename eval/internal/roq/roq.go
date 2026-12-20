@@ -22,7 +22,8 @@ const ratePollInterval = 50 * time.Millisecond
 // connection. The target bitrate
 // starts at the initial target bitrate of gen, follows the QUIC congestion
 // window and is bounded by the rate range of gen. WithMode selects datagrams
-// or one stream per frame.
+// or one stream per frame. Without a frame deadline, the target bitrate is
+// lowered while much data waits at the sender.
 func RunSender(ctx context.Context, conn net.PacketConn, remote net.Addr,
 	gen syncodec.Generator, d time.Duration, opts ...SenderOption) error {
 	cfg := newSenderConfig(opts)
@@ -33,7 +34,12 @@ func RunSender(ctx context.Context, conn net.PacketConn, remote net.Addr,
 	var quicQ *datagramCounter
 	if cfg.mode == ModeDatagram && cfg.frameDeadline > 0 {
 		quicQ = newDatagramCounter()
-		quicConf.Tracer = quicQ.tracer(quicConf.Tracer)
+		quicConf.Tracer = observeEvents(quicQ.observe, quicConf.Tracer)
+	}
+	var backlog sendBacklog
+	if cfg.frameDeadline == 0 {
+		backlog = newSendBacklog(cfg.mode)
+		quicConf.Tracer = observeEvents(backlog.observe, quicConf.Tracer)
 	}
 	c, err := tr.Dial(
 		ctx,
@@ -67,25 +73,40 @@ func RunSender(ctx context.Context, conn net.PacketConn, remote net.Addr,
 		}
 		return err
 	}
+	// sendCtx outlives runCtx, so that queued data still leaves at the end.
+	sendCtx, cancelSend := context.WithCancel(ctx)
+	defer cancelSend()
+	stopSend := context.AfterFunc(c.Context(), cancelSend)
+	defer stopSend()
+	queued := cfg.mode == ModeStreamPerFrame && cfg.frameDeadline == 0
 	var w *frameWriter
 	var dw *datagramWriter
 	switch {
 	case cfg.mode == ModeStreamPerFrame:
-		w = newStreamFrameWriter(runCtx, flow, rtpMTU, cfg.frameDeadline, cancel)
+		streamCtx := runCtx
+		if queued {
+			streamCtx = sendCtx
+		}
+		w = newStreamFrameWriter(streamCtx, flow, rtpMTU, cfg.frameDeadline, cancel)
 	case quicQ != nil:
-		sendCtx, cancelSend := context.WithCancel(ctx)
-		defer cancelSend()
-		stopSend := context.AfterFunc(c.Context(), cancelSend)
-		defer stopSend()
 		w, dw = newDatagramFrameWriter(sendCtx, writeDatagram, rtpMTU, cfg.frameDeadline, quicQ)
 	default:
 		w = newFrameWriter(writeDatagram, rtpMTU)
+	}
+	if backlog != nil {
+		w.queued = backlog.addFrame
+	}
+	if queued {
+		w.queue = newWriteQueue()
 	}
 	driver := syncodec.NewDriver(gen, recordFrames(w, cfg.recorder))
 
 	minRate, maxRate := gen.RateRange()
 	estimator := newQUICRateEstimator(c, gen.RequestedTargetBitrate(), minRate, maxRate, cfg.headroom)
 	estimator.fromPacingRate = usesPacingRate(quicConf)
+	if backlog != nil {
+		estimator.backlog = backlog.size
+	}
 	var poller sync.WaitGroup
 	poller.Go(func() {
 		ticker := time.NewTicker(ratePollInterval)
@@ -109,6 +130,9 @@ func RunSender(ctx context.Context, conn net.PacketConn, remote net.Addr,
 	err = driver.Run(runCtx)
 	cancel()
 	poller.Wait()
+	if w.queue != nil {
+		w.queue.close()
+	}
 	if dw != nil {
 		dw.close()
 		if werr := dw.wait(); werr != nil && err == nil {

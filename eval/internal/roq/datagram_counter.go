@@ -4,7 +4,6 @@ import (
 	"context"
 	"sync"
 
-	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/qlog"
 	"github.com/quic-go/quic-go/qlogwriter"
 )
@@ -57,61 +56,26 @@ func (c *datagramCounter) waitBelow(ctx context.Context, limit int) bool {
 	}
 }
 
-// tracer wraps inner, which may be nil, so that c sees the connection's
-// qlog events.
-func (c *datagramCounter) tracer(
-	inner func(context.Context, bool, quic.ConnectionID) qlogwriter.Trace,
-) func(context.Context, bool, quic.ConnectionID) qlogwriter.Trace {
-	return func(ctx context.Context, isClient bool, connID quic.ConnectionID) qlogwriter.Trace {
-		var t qlogwriter.Trace
-		if inner != nil {
-			t = inner(ctx, isClient, connID)
-		}
-		return countingTrace{inner: t, c: c}
-	}
+// observe removes the datagrams that e reports as sent or dropped.
+func (c *datagramCounter) observe(e qlogwriter.Event) {
+	c.remove(dequeuedDatagrams(e))
 }
 
-type countingTrace struct {
-	inner qlogwriter.Trace
-	c     *datagramCounter
-}
-
-func (t countingTrace) AddProducer() qlogwriter.Recorder {
-	r := countingRecorder{c: t.c}
-	if t.inner != nil {
-		r.inner = t.inner.AddProducer()
-	}
-	return r
-}
-
-type countingRecorder struct {
-	inner qlogwriter.Recorder
-	c     *datagramCounter
-}
-
-func (r countingRecorder) RecordEvent(e qlogwriter.Event) {
+// dequeuedDatagrams returns the number of queued datagrams that e reports as
+// sent or dropped.
+func dequeuedDatagrams(e qlogwriter.Event) int {
+	n := 0
 	switch e := e.(type) {
 	case qlog.PacketSent:
-		n := 0
 		for _, f := range e.Frames {
 			if _, ok := f.Frame.(*qlog.DatagramFrame); ok {
 				n++
 			}
 		}
-		r.c.remove(n)
 	case qlog.DatagramDropped:
 		if e.Direction == qlog.DirectionSending {
-			r.c.remove(1)
+			n = 1
 		}
 	}
-	if r.inner != nil {
-		r.inner.RecordEvent(e)
-	}
-}
-
-func (r countingRecorder) Close() error {
-	if r.inner != nil {
-		return r.inner.Close()
-	}
-	return nil
+	return n
 }
