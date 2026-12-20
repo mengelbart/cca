@@ -48,6 +48,10 @@ type quicRateEstimator struct {
 	// fromPacingRate uses the congestion controller's pacing rate instead
 	// of cwnd/srtt.
 	fromPacingRate bool
+	// backlog, if set, returns the bytes waiting at the sender. drain lowers
+	// the target rate while they are many.
+	backlog func() int
+	drain   backlogDrain
 
 	smoothed float64
 	hasRate  bool
@@ -78,7 +82,7 @@ func (e *quicRateEstimator) TargetBitrate() int {
 		return e.clamp(e.smoothed)
 	}
 	raw := float64(stats.CongestionWindow) * 8 / stats.SmoothedRTT.Seconds()
-	return e.clamp(e.smooth(raw * payloadRatio * e.headroom))
+	return e.clamp(e.smooth(raw*payloadRatio*e.headroom) * e.backlogShare(raw))
 }
 
 func (e *quicRateEstimator) clamp(rate float64) int {
@@ -93,7 +97,16 @@ func (e *quicRateEstimator) pacingTarget(stats quic.ConnectionStats) int {
 	if rate == 0 {
 		return e.initial
 	}
-	return e.clamp(e.smooth(float64(rate) * payloadRatio))
+	return e.clamp(e.smooth(float64(rate)*payloadRatio) * e.backlogShare(float64(rate)))
+}
+
+// backlogShare returns the share of the target rate left for the encoder
+// while the backlog leaves at rate in bit/s.
+func (e *quicRateEstimator) backlogShare(rate float64) float64 {
+	if e.backlog == nil {
+		return 1
+	}
+	return e.drain.update(e.backlog(), rate)
 }
 
 // smooth adds target to the rate EWMA and returns the new average.

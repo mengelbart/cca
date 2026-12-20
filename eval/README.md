@@ -45,6 +45,10 @@ controller has to perform well under the profiles it is deployed with, not under
 RoQ runs in four modes: `datagram` and `stream-per-frame`, each with and without a 200 ms
 frame deadline.
 
+Without a frame deadline, the RoQ sender lowers the encoder target while more than 500 ms of data
+waits to be sent, with the same rule as `cca/pion`. `stream-per-frame` also queues frames in the
+sender, so that blocked stream writes do not delay the encoder.
+
 The receiver's feedback interval is set with `NETSIM_FB_INTERVAL`. Scenarios that set their own
 feedback interval override it and run over WebRTC only.
 

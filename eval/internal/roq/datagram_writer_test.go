@@ -53,7 +53,7 @@ func TestDatagramCounterRecorder(t *testing.T) {
 	for range 5 {
 		c.add()
 	}
-	r := c.tracer(nil)(t.Context(), true, quic.ConnectionID{}).AddProducer()
+	r := observeEvents(c.observe, nil)(t.Context(), true, quic.ConnectionID{}).AddProducer()
 	r.RecordEvent(qlog.PacketSent{Frames: []qlog.Frame{
 		{Frame: &qlog.DatagramFrame{Length: 100}},
 		{Frame: &qlog.AckFrame{}},
