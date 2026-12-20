@@ -17,11 +17,16 @@ type drainTest struct {
 	capacity float64         // delivery rate (kbit/s) at the start
 	rate     pacer.Bandwidth // target rate during the test
 	prevRate pacer.Bandwidth // target rate before the test
+	minTime  time.Duration   // time from the first sample until the drain is rated
 
 	// Queueing delay and send time of the first sample sent during the test.
 	hasRef   bool
 	refDelay time.Duration
 	refTime  cca.Time
+	// Send time of the first sample that found the queue drained before the
+	// drain could be rated.
+	emptySince cca.Time
+	hasEmpty   bool
 
 	end    cca.Time // end of the last test
 	hasEnd bool
@@ -33,15 +38,28 @@ type drainTest struct {
 // drained. The base RTT may predate a capacity drop and lack the longer
 // serialization time of a packet at kbps.
 func (c *Sender) drainedDelay(kbps float64) time.Duration {
-	return gccEmptyQueue + time.Duration(float64(c.maxDatagramSize*8)/kbps*float64(time.Millisecond))
+	return gccEmptyQueue + c.packetTime(kbps)
+}
+
+// packetTime returns the serialization time of a full packet at kbps.
+func (c *Sender) packetTime(kbps float64) time.Duration {
+	return time.Duration(float64(c.maxDatagramSize*8) / kbps * float64(time.Millisecond))
+}
+
+// drainTestMin returns the time after which the drain of a test starting now can
+// be rated. The expected drain has to exceed the jitter of a few packets, and
+// the packets in flight hold back or clock the send rate for about one RTT.
+func (c *Sender) drainTestMin(kbps float64) time.Duration {
+	return max(gccDrainTestMin, c.rttStats.SmoothedRTT(), time.Duration(gccDrainTestMinPackets*float64(c.packetTime(kbps))/(1-gccDrainTestFactor)))
 }
 
 func (c *Sender) canStartDrainTest(now cca.Time, delivered pacer.Bandwidth) bool {
 	if now.Sub(c.queueSince) < gccForeignQueueMin {
 		return false
 	}
-	// A shorter queue drains before the test can tell whose it is.
-	minDelay := c.drainedDelay(float64(delivered)/1000) + time.Duration((1-gccDrainTestFactor)*float64(gccDrainTestMin))
+	// A shorter queue can't be told from a drained one.
+	kbps := float64(delivered) / 1000
+	minDelay := max(gccDrainTestMinDelay, c.drainedDelay(kbps)+c.packetTime(kbps))
 	if delay, ok := c.queueDelay(); !ok || delay <= minDelay {
 		return false
 	}
@@ -58,6 +76,7 @@ func (c *Sender) startDrainTest(now cca.Time, delivered pacer.Bandwidth) {
 		capacity: float64(delivered) / 1000,
 		rate:     rate,
 		prevRate: c.delayRate,
+		minTime:  c.drainTestMin(float64(delivered) / 1000),
 		foreign:  c.drainTest.foreign,
 	}
 	c.delayRate = max(rate, gccMinRate)
@@ -79,15 +98,24 @@ func (c *Sender) updateDrainTest(now cca.Time) {
 	elapsed := c.lastSampleSend.Sub(t.refTime)
 	expected := (1 - gccDrainTestFactor) * float64(elapsed)
 	drained := float64(t.refDelay - delay)
-	empty := delay <= c.drainedDelay(t.capacity)
+	drainedDelay := c.drainedDelay(t.capacity)
 
 	switch {
-	case empty && (elapsed < gccDrainTestMin || drained > gccDrainTestHigh*expected):
+	case t.hasEmpty:
+		// Other flows refill the queue, the own rate is too low to.
+		if delay > drainedDelay {
+			c.endDrainTest(now, DrainTestForeignQueue, delay, elapsed)
+		} else if c.lastSampleSend.Sub(t.emptySince) >= gccDrainTestHold {
+			c.endDrainTest(now, DrainTestOwnQueue, delay, elapsed)
+		}
+	case delay <= drainedDelay && elapsed < t.minTime:
+		t.hasEmpty, t.emptySince = true, c.lastSampleSend
+	case delay <= drainedDelay && drained > gccDrainTestHigh*expected:
 		c.endDrainTest(now, DrainTestInconclusive, delay, elapsed)
-	case elapsed >= gccDrainTestMin && drained < gccDrainTestLow*expected:
-		c.endDrainTest(now, DrainTestForeignQueue, delay, elapsed)
-	case empty:
+	case delay <= drainedDelay:
 		c.endDrainTest(now, DrainTestOwnQueue, delay, elapsed)
+	case elapsed >= t.minTime && drained < gccDrainTestLow*expected:
+		c.endDrainTest(now, DrainTestForeignQueue, delay, elapsed)
 	}
 }
 
