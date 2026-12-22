@@ -22,6 +22,7 @@ const (
 	gccPacingFactor                         = 2.5
 	gccAckedRateWindow                      = 500 * time.Millisecond
 	gccMinAckedRateSpan                     = 150 * time.Millisecond
+	gccMinPause                             = 150 * time.Millisecond // send gap with nothing in flight that counts as a pause
 	gccCapacityAlpha                        = 0.05
 	gccLossWindowPackets                    = 20
 	gccLossHigh                             = 0.10
@@ -214,8 +215,14 @@ type Sender struct {
 	// Capacity estimate (kbit/s) before the current probe, -1 if not probing.
 	probeBase float64
 
-	largestSent    uint64
-	hasLargestSent bool
+	largestSent     uint64
+	hasLargestSent  bool
+	lastSent        cca.Time // send time of largestSent
+	largestResolved uint64   // largest packet acked or lost
+	// The acked rate is too low while its window contains a pause in sending.
+	resumed      bool // sending resumed after a pause, no RTT sample since
+	pauseHoldEnd cca.Time
+	hasPauseHold bool
 	// Losses of packets sent before the last decrease don't trigger another one.
 	largestSentAtDecrease    uint64
 	hasLargestSentAtDecrease bool
@@ -325,6 +332,10 @@ func (c *Sender) OnPacketSent(sentTime cca.Time, seq uint64, bytes int, inFlight
 	if inFlight {
 		// ACK-only packets bypass pacing and could build up an unbounded deficit.
 		c.rateBudget -= float64(bytes)
+		if c.hasLargestSent && c.largestResolved >= c.largestSent && sentTime.Sub(c.lastSent) >= gccMinPause {
+			c.resumed = true
+		}
+		c.lastSent = sentTime
 		c.largestSent = seq
 		c.hasLargestSent = true
 	}
@@ -351,6 +362,7 @@ func (c *Sender) CongestionWindow() int {
 
 func (c *Sender) OnPacketAcked(p cca.AckedPacket, _ int) {
 	c.ackCount++
+	c.largestResolved = max(c.largestResolved, p.Seq)
 	if !c.hasAck {
 		return
 	}
@@ -378,10 +390,29 @@ func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
 	c.addRecentRTT(ackTime, rtt)
 	c.addMinRTT(ackTime, rtt)
 	c.acked.Prune(ackTime)
+	c.maybeStartPauseHold(ackTime)
 	c.maybeUpdateLossRate(ackTime)
 	if !c.useArrival && c.trendline.OnSample(sendTime, sendTime.Add(rtt), ackTime) {
 		c.onDelayDetectorUpdated(ackTime)
 	}
+}
+
+// maybeStartPauseHold starts a hold of one acked rate window at the first RTT
+// sample after a pause. Holds are at least one window apart, so that the acked
+// rate still bounds the target of an application that pauses regularly.
+func (c *Sender) maybeStartPauseHold(now cca.Time) {
+	if !c.resumed {
+		return
+	}
+	c.resumed = false
+	if !c.hasPauseHold || now.Sub(c.pauseHoldEnd) > gccAckedRateWindow {
+		c.pauseHoldEnd, c.hasPauseHold = now.Add(gccAckedRateWindow), true
+	}
+}
+
+// inPauseHold reports whether the acked rate may be diluted by a pause.
+func (c *Sender) inPauseHold(now cca.Time) bool {
+	return c.hasPauseHold && !now.After(c.pauseHoldEnd)
 }
 
 func (c *Sender) onDelayDetectorUpdated(now cca.Time) {
@@ -480,6 +511,15 @@ func (c *Sender) queueDelay() (time.Duration, bool) {
 func (c *Sender) updateDelayRate(now cca.Time) {
 	usage := c.trendline.Usage()
 	acked := c.acked.Rate(now)
+	rateLimit := gccMaxRate
+	if acked > 0 {
+		rateLimit = pacer.Bandwidth(gccMaxIncreaseFactor*float64(acked)) + 10_000*pacer.BitsPerSecond
+	}
+	if c.inPauseHold(now) {
+		// Limit increases only and treat the acked rate as unknown.
+		rateLimit = max(rateLimit, c.delayRate)
+		acked = 0
+	}
 	trigger := usage.String()
 	// Overuse seen by packets sent before the last decrease reflects the old rate.
 	canDecrease := !c.hasDecrease || c.lastSampleSend.After(c.lastDecrease)
@@ -591,9 +631,7 @@ func (c *Sender) updateDelayRate(now cca.Time) {
 			}
 			c.delayRate = newRate
 		}
-		if acked > 0 {
-			c.delayRate = min(c.delayRate, pacer.Bandwidth(gccMaxIncreaseFactor*float64(acked))+10_000*pacer.BitsPerSecond)
-		}
+		c.delayRate = min(c.delayRate, rateLimit)
 		c.maybeTraceState(StateIncrease, trigger)
 	case rcDecrease:
 		base := c.delayRate
@@ -732,7 +770,10 @@ func (c *Sender) onDecrease(now cca.Time) {
 	c.hasLossWindow = true
 }
 
-func (c *Sender) OnPacketLost(seq uint64, _ int) { c.onCongestionEvent(seq) }
+func (c *Sender) OnPacketLost(seq uint64, _ int) {
+	c.largestResolved = max(c.largestResolved, seq)
+	c.onCongestionEvent(seq)
+}
 
 func (c *Sender) OnECNCE(largestAcked uint64) { c.onCongestionEvent(largestAcked) }
 
