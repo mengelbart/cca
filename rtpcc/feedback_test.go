@@ -222,3 +222,39 @@ func TestFeedbackECN(t *testing.T) {
 		t.Fatalf("calls %v", cc.calls)
 	}
 }
+
+type clockResetter struct {
+	fakeController
+	resets int
+}
+
+func (c *clockResetter) ResetArrivalClock() { c.resets++ }
+
+func TestFeedbackArrivalClockReset(t *testing.T) {
+	cc := &clockResetter{}
+	s := NewSender(func(cca.Config) cca.Controller { return cc }, 1200, nil)
+	for i := range 4 {
+		s.OnSent(at(time.Duration(i)*ms), 1, uint16(i), 1000)
+	}
+	ccfb := func(seq uint16, arrival time.Duration) Feedback {
+		r := PacketResult{SSRC: 1, Seq: seq, Received: true}
+		if arrival > 0 {
+			r.Arrival = at(arrival)
+		}
+		return Feedback{Key: KeyRTPSeq, Packets: []PacketResult{r}}
+	}
+	for i, tc := range []struct {
+		fb   Feedback
+		want int
+	}{
+		{twcc(recv(0, time.Second)), 0},
+		{ccfb(1, 0), 0}, // no arrival time
+		{ccfb(3, 2*time.Second), 1},
+		{ccfb(2, 2*time.Second), 1},
+	} {
+		s.OnFeedback(at(time.Duration(10+i)*ms), tc.fb)
+		if cc.resets != tc.want {
+			t.Fatalf("report %d: %d resets, want %d", i, cc.resets, tc.want)
+		}
+	}
+}

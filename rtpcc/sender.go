@@ -196,19 +196,21 @@ func (s *Sender) OnFeedback(now cca.Time, fb Feedback) {
 	slices.SortFunc(acked, func(a, b cca.AckedPacket) int { return cmp.Compare(a.Seq, b.Seq) })
 	slices.Sort(spurious)
 
+	if slices.ContainsFunc(acked, func(p cca.AckedPacket) bool { return !p.Arrival.IsZero() }) {
+		// TWCC and CCFB timestamps have independent epochs.
+		if s.hasArrivalKey && s.arrivalKey != fb.Key {
+			if resetter, ok := s.cc.(interface{ ResetArrivalClock() }); ok {
+				resetter.ResetArrivalClock()
+			}
+		}
+		s.arrivalKey, s.hasArrivalKey = fb.Key, true
+	}
 	if len(acked) > 0 && (!s.hasLargestAcked || largest.Seq > s.largestAcked) {
 		s.largestAcked, s.hasLargestAcked = largest.Seq, true
 		if d := now.Sub(largest.SentAt); d > 0 {
 			s.rtt.UpdateRTT(d, 0)
 			sample := s.rtt.LatestRTT()
 			if cc, ok := s.cc.(cca.ArrivalRTTSampler); ok && !largestArrival.IsZero() {
-				// TWCC and CCFB timestamps have independent epochs.
-				if s.hasArrivalKey && s.arrivalKey != fb.Key {
-					if resetter, ok := cc.(interface{ ResetArrivalClock() }); ok {
-						resetter.ResetArrivalClock()
-					}
-				}
-				s.arrivalKey, s.hasArrivalKey = fb.Key, true
 				cc.OnRTTSampleWithArrival(largest.SentAt, now, sample, largestArrival)
 			} else {
 				s.cc.OnRTTSample(largest.SentAt, now, sample)
