@@ -35,7 +35,7 @@ type drainTest struct {
 }
 
 // drainedDelay returns the queueing delay below which the queue counts as
-// drained. The base RTT may predate a capacity drop and lack the longer
+// drained. The base delay may predate a capacity drop and lack the longer
 // serialization time of a packet at kbps.
 func (c *Sender) drainedDelay(kbps float64) time.Duration {
 	return gccEmptyQueue + c.packetTime(kbps)
@@ -152,7 +152,7 @@ func (c *Sender) endDrainTest(now cca.Time, result string, delay, elapsed time.D
 	}
 }
 
-// adoptDroppedCapacity replaces the capacity estimates and the base RTT from
+// adoptDroppedCapacity replaces the capacity estimates and the base delays from
 // before a capacity drop. delay is the queueing delay left after the drain.
 func (c *Sender) adoptDroppedCapacity(now cca.Time, kbps float64, delay time.Duration) {
 	c.capacityAvg, c.capacityVar, c.capacityQueued = kbps, 0.4, false
@@ -160,7 +160,8 @@ func (c *Sender) adoptDroppedCapacity(now cca.Time, kbps float64, delay time.Dur
 	c.queueRefCapacity, c.recoverCapacity, c.probeBase = -1, -1, -1
 	c.queueFloorHit = false
 	c.hasDrainRef = false
-	c.minRTTs = append(c.minRTTs[:0], rttSample{t: now, rtt: c.baseRTT() + delay})
+	c.rtts.RaiseBase(now, delay)
+	c.transits.RaiseBase(now, delay)
 	c.delayRate = max(pacer.Bandwidth(gccBeta*kbps*1000), gccMinRate)
 	c.state = rcIncrease
 	c.onDecrease(now)

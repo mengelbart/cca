@@ -42,8 +42,8 @@ const (
 	gccBandProbe                            = 500 * time.Millisecond // probe for more capacity after this long near the estimate without congestion
 	gccEmptyQueue                           = 10 * time.Millisecond  // network queue considered empty below this
 	gccBacklogDrainFactor                   = 0.95                   // of the capacity estimate
-	gccRecentRTTWindow                      = 100 * time.Millisecond
-	gccMinRTTWindow                         = 10 * time.Second     // window of the base RTT estimate
+	gccRecentDelayWindow                    = 100 * time.Millisecond
+	gccBaseDelayWindow                      = 10 * time.Second     // window of the base delay estimates
 	gccMaxMultiplicativeInc                 = 0.5                  // per second
 	gccStandingQueueShare                   = 0.5                  // of the capacity before a standing queue: floor for delay-based cuts
 	gccFastProbeMargin                      = 1.05                 // acked rate above the capacity before a probe that confirms more capacity
@@ -82,11 +82,6 @@ const (
 	DrainTestForeignQueue = "foreign_queue"
 	DrainTestInconclusive = "inconclusive"
 )
-
-type rttSample struct {
-	t   cca.Time
-	rtt time.Duration
-}
 
 type bytesSample struct {
 	t     cca.Time
@@ -154,13 +149,13 @@ func (w *rateWindow) DeliveryRate(now cca.Time) pacer.Bandwidth {
 
 // Sender is a delay-based rate controller modeled after Google Congestion Control
 // (draft-ietf-rmcat-gcc-02). The delay gradient uses the receive timestamps in
-// cca.AckedPacket.Arrival once one is reported and RTT samples until then.
-// Queueing delay and standing queue detection always use RTT samples.
+// cca.AckedPacket.Arrival once one is reported and RTT samples until then. So does
+// the queueing delay, since RTT samples include the wait for the next report.
 type Sender struct {
 	rttStats        cca.RTTStats
 	pacer           *pacer.Pacer
 	trendline       *trendlineEstimator
-	useArrival      bool // the trendline is fed with receive timestamps
+	useArrival      bool // the trendline and the queueing delay use receive timestamps
 	maxDatagramSize int
 
 	state          rateControlState
@@ -190,9 +185,9 @@ type Sender struct {
 	bucketLimitedUntil cca.Time
 	hasBucketLimit     bool
 
-	recentRTTs   []rttSample
-	minRTTs      []rttSample // increasing in time and rtt, minimum within gccMinRTTWindow first
-	rampStart    cca.Time    // start of the multiplicative ramp: first increase, last decrease or capacity estimate reset
+	rtts         delayWindows
+	transits     delayWindows // receive minus send timestamps, with an unknown clock offset
+	rampStart    cca.Time     // start of the multiplicative ramp: first increase, last decrease or capacity estimate reset
 	hasRampStart bool
 	bandSince    cca.Time // when the rate entered the capacity band
 	inBandSince  bool
@@ -370,6 +365,7 @@ func (c *Sender) OnPacketAcked(p cca.AckedPacket, _ int) {
 	if p.Arrival.IsZero() {
 		return
 	}
+	c.transits.Add(c.lastAckTime, p.Arrival.Sub(p.SentAt), c.drainTest.running)
 	if !c.useArrival {
 		c.useArrival = true
 		c.trendline = newTrendlineEstimator()
@@ -380,6 +376,20 @@ func (c *Sender) OnPacketAcked(p cca.AckedPacket, _ int) {
 	}
 }
 
+// ResetArrivalClock discards all state based on the receiver's clock.
+func (c *Sender) ResetArrivalClock() {
+	if !c.useArrival {
+		return
+	}
+	if c.drainTest.running {
+		c.endDrainTest(c.lastAckTime, DrainTestInconclusive, c.drainTest.refDelay, 0)
+	}
+	c.trendline = newTrendlineEstimator()
+	c.transits = delayWindows{}
+	c.queueRefCapacity = -1
+	c.hasDrainRef = false
+}
+
 func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
 	if c.hasAck {
 		c.reportGap += (min(ackTime.Sub(c.lastAckTime), gccMaxReportGap) - c.reportGap) / 8
@@ -387,8 +397,7 @@ func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
 	c.lastAckTime = ackTime
 	c.hasAck = true
 	c.lastSampleSend = sendTime
-	c.addRecentRTT(ackTime, rtt)
-	c.addMinRTT(ackTime, rtt)
+	c.rtts.Add(ackTime, rtt, c.drainTest.running)
 	c.acked.Prune(ackTime)
 	c.maybeStartPauseHold(ackTime)
 	c.maybeUpdateLossRate(ackTime)
@@ -443,46 +452,14 @@ func (c *Sender) onDelayDetectorUpdated(now cca.Time) {
 	})
 }
 
-func (c *Sender) addRecentRTT(now cca.Time, rtt time.Duration) {
-	i := 0
-	for i < len(c.recentRTTs) && now.Sub(c.recentRTTs[i].t) > gccRecentRTTWindow {
-		i++
-	}
-	if i > 0 {
-		c.recentRTTs = append(c.recentRTTs[:0], c.recentRTTs[i:]...)
-	}
-	c.recentRTTs = append(c.recentRTTs, rttSample{t: now, rtt: rtt})
-}
-
-func (c *Sender) addMinRTT(now cca.Time, rtt time.Duration) {
-	for len(c.minRTTs) > 0 && c.minRTTs[len(c.minRTTs)-1].rtt >= rtt {
-		c.minRTTs = c.minRTTs[:len(c.minRTTs)-1]
-	}
-	c.minRTTs = append(c.minRTTs, rttSample{t: now, rtt: rtt})
-	if c.drainTest.running {
-		// A higher base RTT would pass for a drained queue.
-		return
-	}
-	i := 0
-	for i < len(c.minRTTs)-1 && now.Sub(c.minRTTs[i].t) > gccMinRTTWindow {
-		i++
-	}
-	if i > 0 {
-		c.minRTTs = append(c.minRTTs[:0], c.minRTTs[i:]...)
-	}
-}
-
-// baseRTT returns the minimum RTT within gccMinRTTWindow, or 0 without samples.
+// baseRTT returns the minimum RTT within gccBaseDelayWindow, or 0 without samples.
 func (c *Sender) baseRTT() time.Duration {
-	if len(c.minRTTs) == 0 {
-		return 0
-	}
-	return c.minRTTs[0].rtt
+	base, _ := c.rtts.base.Min()
+	return base
 }
 
-// standingQueue reports whether the minimum RTT of the last gccRecentRTTWindow
-// exceeds the base RTT by more than max(gccStandingQueueMin, minRTT/2).
-// The windowed minimum filters out ack delay jitter.
+// standingQueue reports whether the queueing delay estimate exceeds
+// max(gccStandingQueueMin, base RTT/2).
 func (c *Sender) standingQueue() bool {
 	d, ok := c.queueDelay()
 	return ok && d > max(gccStandingQueueMin, c.baseRTT()/2)
@@ -494,18 +471,13 @@ func (c *Sender) queueNotEmpty() bool {
 	return ok && d >= gccEmptyQueue
 }
 
-// queueDelay estimates the network queueing delay as the minimum RTT of the last
-// gccRecentRTTWindow minus the base RTT.
+// queueDelay estimates the network queueing delay, from receive timestamps if the
+// transport provides them.
 func (c *Sender) queueDelay() (time.Duration, bool) {
-	minRTT := c.baseRTT()
-	if minRTT == 0 || len(c.recentRTTs) == 0 {
-		return 0, false
+	if c.useArrival {
+		return c.transits.QueueDelay()
 	}
-	recent := c.recentRTTs[0].rtt
-	for _, s := range c.recentRTTs[1:] {
-		recent = min(recent, s.rtt)
-	}
-	return recent - minRTT, true
+	return c.rtts.QueueDelay()
 }
 
 func (c *Sender) updateDelayRate(now cca.Time) {
