@@ -192,7 +192,7 @@ type Sender struct {
 
 	recentRTTs   []rttSample
 	minRTTs      []rttSample // increasing in time and rtt, minimum within gccMinRTTWindow first
-	rampStart    cca.Time    // start of the multiplicative ramp: last decrease or capacity estimate reset
+	rampStart    cca.Time    // start of the multiplicative ramp: first increase, last decrease or capacity estimate reset
 	hasRampStart bool
 	bandSince    cca.Time // when the rate entered the capacity band
 	inBandSince  bool
@@ -588,10 +588,10 @@ func (c *Sender) updateDelayRate(now cca.Time) {
 			// the link has more capacity than estimated: skip the ramp's slow start
 			c.rampStart, c.hasRampStart = now.Add(-gccRampSkipOnReset), true
 		}
-		var streak time.Duration
-		if c.hasRampStart {
-			streak = now.Sub(c.rampStart)
+		if !c.hasRampStart {
+			c.rampStart, c.hasRampStart = now, true
 		}
+		streak := now.Sub(c.rampStart)
 		scale := c.sendScale(now)
 		inBand := c.capacityAvg >= 0 && float64(c.delayRate)*scale/1000 > c.capacityAvg-3*c.capacityStd()
 		if inBand {
