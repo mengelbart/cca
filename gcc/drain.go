@@ -99,11 +99,14 @@ func (c *Sender) updateDrainTest(now cca.Time) {
 	expected := (1 - gccDrainTestFactor) * float64(elapsed)
 	drained := float64(t.refDelay - delay)
 	drainedDelay := c.drainedDelay(t.capacity)
+	// The queueing delay changes in steps of a packet.
+	packetTime := c.packetTime(t.capacity)
+	minDrained := gccDrainTestLow*expected - float64(packetTime)
 
 	switch {
 	case t.hasEmpty:
 		// Other flows refill the queue, the own rate is too low to.
-		if delay > drainedDelay {
+		if delay > drainedDelay+packetTime {
 			c.endDrainTest(now, DrainTestForeignQueue, delay, elapsed)
 		} else if c.lastSampleSend.Sub(t.emptySince) >= gccDrainTestHold {
 			c.endDrainTest(now, DrainTestOwnQueue, delay, elapsed)
@@ -114,7 +117,7 @@ func (c *Sender) updateDrainTest(now cca.Time) {
 		c.endDrainTest(now, DrainTestInconclusive, delay, elapsed)
 	case delay <= drainedDelay:
 		c.endDrainTest(now, DrainTestOwnQueue, delay, elapsed)
-	case elapsed >= t.minTime && drained < gccDrainTestLow*expected:
+	case elapsed >= t.minTime && drained < minDrained:
 		c.endDrainTest(now, DrainTestForeignQueue, delay, elapsed)
 	}
 }
