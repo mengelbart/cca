@@ -40,6 +40,9 @@ type Flow struct {
 	// by an rtpcc.Sender. Zero acknowledges every packet on its own.
 	FeedbackInterval time.Duration
 	Active           func(time.Duration) bool
+	// Packets returns the number of packets an AppLimit flow creates in a tick.
+	// If unset, it creates them at the pacing rate.
+	Packets func(now time.Duration) int
 	// Debug is called once per tick, if set.
 	Debug func(now time.Duration)
 
@@ -157,8 +160,12 @@ func Run(link *Link, flows []*Flow, phases []time.Duration) Result {
 				continue
 			}
 			if f.AppLimit {
-				// the application produces packets at the pacing rate and queues them
-				f.appBytes += float64(f.CC.PacingRate()) / 8 * (now - f.lastApp).Seconds()
+				// the application produces packets and queues them
+				if f.Packets != nil {
+					f.appBytes += float64(f.Packets(now) * PayloadSize)
+				} else {
+					f.appBytes += float64(f.CC.PacingRate()) / 8 * (now - f.lastApp).Seconds()
+				}
 				f.lastApp = now
 				for f.appBytes >= PayloadSize {
 					f.appBytes -= PayloadSize
