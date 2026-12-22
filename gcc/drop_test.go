@@ -138,18 +138,28 @@ func TestSimStepDownLongQueue(t *testing.T) {
 	}
 }
 
-// TestBaseRTTDuringDrainTest checks that the base RTT doesn't expire while a
+// TestBaseDelayDuringDrainTest checks that the base delays don't expire while a
 // drain test runs.
-func TestBaseRTTDuringDrainTest(t *testing.T) {
+func TestBaseDelayDuringDrainTest(t *testing.T) {
 	c, _ := newTestSender()
-	c.addMinRTT(testStart, 40*time.Millisecond)
+	sample := func(now cca.Time, delay time.Duration) {
+		c.OnRTTSample(now.Add(-delay), now, delay)
+		c.OnPacketAcked(cca.AckedPacket{Size: 1200, SentAt: now.Add(-delay), Arrival: now.Add(2 * time.Hour)}, 0)
+	}
+	queueDelay := func() time.Duration {
+		d, _ := c.queueDelay()
+		return d
+	}
+	sample(testStart, 40*time.Millisecond)
 	c.drainTest.running = true
-	later := testStart.Add(gccMinRTTWindow + time.Second)
-	c.addMinRTT(later, 300*time.Millisecond)
+	later := testStart.Add(gccBaseDelayWindow + time.Second)
+	sample(later, 300*time.Millisecond)
 	eq(t, 40*time.Millisecond, c.baseRTT())
+	eq(t, 260*time.Millisecond, queueDelay())
 	c.drainTest.running = false
-	c.addMinRTT(later.Add(time.Millisecond), 310*time.Millisecond)
+	sample(later.Add(time.Millisecond), 310*time.Millisecond)
 	eq(t, 300*time.Millisecond, c.baseRTT())
+	eq(t, 0, queueDelay())
 }
 
 // TestSimDrainTestReno checks that GCC doesn't take the queue of a Reno flow
