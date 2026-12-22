@@ -82,6 +82,35 @@ func TestSimLargeStepDown(t *testing.T) {
 	}
 }
 
+// TestSimStepDownOffsets checks that a single flow drains its queue at different
+// offsets of the drop to the feedback.
+func TestSimStepDownOffsets(t *testing.T) {
+	const runs = 12
+	for _, after := range []uint64{750_000, 450_000, 320_000} {
+		for _, buffer := range []time.Duration{120 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond} {
+			t.Run(fmt.Sprintf("%d kbit/s, buffer %v", after/1000, buffer), func(t *testing.T) {
+				t.Parallel()
+				for i := range runs {
+					step := 20*time.Second + time.Duration(i)*137*time.Millisecond
+					link := &sim.Link{
+						Rate: func(now time.Duration) uint64 {
+							if now < step {
+								return 1_250_000
+							}
+							return after
+						},
+						Buffer: int(float64(after) / 8 * buffer.Seconds()),
+						OWD:    20 * time.Millisecond,
+					}
+					f, _ := newTracedGCCFlow(t, 20*time.Millisecond)
+					res := sim.Run(link, []*sim.Flow{f}, []time.Duration{step, step + 5*time.Second, step + 20*time.Second})
+					less(t, res.P95[0][1], 150)
+				}
+			})
+		}
+	}
+}
+
 // TestSimStepDownLongQueue checks that the first drain test recognizes the own
 // queue if it is much longer than the base RTT, with RTT samples only.
 func TestSimStepDownLongQueue(t *testing.T) {
