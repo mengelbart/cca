@@ -18,7 +18,7 @@ const (
 	gccMaxRate              pacer.Bandwidth = 1_000_000_000 * pacer.BitsPerSecond
 	gccBeta                                 = 0.85
 	gccMultiplicativeInc                    = 1.08 // per second
-	gccMaxIncreaseFactor                    = 1.5  // of the acked rate
+	gccMaxIncreaseFactor                    = 1.5  // of the acked rate, limits increases
 	gccPacingFactor                         = 2.5
 	gccAckedRateWindow                      = 500 * time.Millisecond
 	gccMinAckedRateSpan                     = 150 * time.Millisecond
@@ -407,8 +407,8 @@ func (c *Sender) OnRTTSample(sendTime, ackTime cca.Time, rtt time.Duration) {
 }
 
 // maybeStartPauseHold starts a hold of one acked rate window at the first RTT
-// sample after a pause. Holds are at least one window apart, so that the acked
-// rate still bounds the target of an application that pauses regularly.
+// sample after a pause. Holds are at least one window apart, so that decreases
+// still use the acked rate of an application that pauses regularly.
 func (c *Sender) maybeStartPauseHold(now cca.Time) {
 	if !c.resumed {
 		return
@@ -485,11 +485,10 @@ func (c *Sender) updateDelayRate(now cca.Time) {
 	acked := c.acked.Rate(now)
 	rateLimit := gccMaxRate
 	if acked > 0 {
-		rateLimit = pacer.Bandwidth(gccMaxIncreaseFactor*float64(acked)) + 10_000*pacer.BitsPerSecond
+		// The acked rate limits increases only, since the application may send less than the target.
+		rateLimit = max(pacer.Bandwidth(gccMaxIncreaseFactor*float64(acked))+10_000*pacer.BitsPerSecond, c.delayRate)
 	}
 	if c.inPauseHold(now) {
-		// Limit increases only and treat the acked rate as unknown.
-		rateLimit = max(rateLimit, c.delayRate)
 		acked = 0
 	}
 	trigger := usage.String()

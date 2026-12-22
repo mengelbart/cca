@@ -66,9 +66,9 @@ func TestSimPause(t *testing.T) {
 	}
 }
 
-// TestTargetFollowsLowFrameRate checks that the acked rate bounds the target of
-// an application that pauses after every frame.
-func TestTargetFollowsLowFrameRate(t *testing.T) {
+// TestLowFrameRateLimitsIncrease checks that the acked rate limits increases of
+// the target of an application that pauses after every frame.
+func TestLowFrameRateLimitsIncrease(t *testing.T) {
 	const (
 		packets = 3
 		size    = 1200
@@ -76,6 +76,7 @@ func TestTargetFollowsLowFrameRate(t *testing.T) {
 	)
 	for _, interval := range []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond} {
 		c, est := newTestSender()
+		initial := c.PacingRate()
 		seq := uint64(0)
 		for d := time.Duration(0); d < time.Minute; d += interval {
 			for i := range packets {
@@ -89,8 +90,7 @@ func TestTargetFollowsLowFrameRate(t *testing.T) {
 			}
 			seq += packets
 		}
-		sendRate := packets * size * 8 / interval.Seconds()
-		less(t, float64(c.PacingRate())/sendRate, 2)
+		less(t, float64(c.PacingRate())/float64(initial), 1.1)
 	}
 }
 
