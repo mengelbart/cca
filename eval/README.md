@@ -52,8 +52,11 @@ Without a frame deadline, the RoQ sender lowers the encoder target while more th
 waits to be sent, with the same rule as `cca/pion`. `stream-per-frame` also queues frames in the
 sender, so that blocked stream writes do not delay the encoder.
 
-The receiver's feedback interval is set with `NETSIM_FB_INTERVAL`. Scenarios that set their own
-feedback interval override it and run over WebRTC only.
+The receiver's feedback interval is set with `NETSIM_FB_INTERVAL`. Some scenarios also have a
+variant with a fixed feedback interval that overrides it, named `<scenario>,fb=<interval>`. The
+variants run only for the WebRTC controllers. RoQ and `oracle` do not use this feedback, so
+their result is that of the base scenario and the matrix shows `-`. A variant is skipped if
+`NETSIM_FB_INTERVAL` is set to its interval, since it would repeat the base scenario.
 
 ## Results matrix
 
@@ -73,7 +76,8 @@ delay limits are margins on the p95 frame delay over the floor, the median p95 o
 profile in the same scenario phase. The oracle follows the link capacity without queuing, so its
 delay is the path delay plus what the frames add by their size and pacing, about 30 to 55 ms
 above the one-way delay at p95. Without oracle runs the floor falls back to the one-way delay
-plus 50 ms.
+plus 50 ms, and the scripts print a warning. Feedback interval variants use the floor of their
+base scenario, so run the oracle over the base scenario to rate them.
 The limits do not depend on the buffer depth, so a controller that fills a deep drop-tail queue
 fails even though the queue bounds its delay. During Reno the oracle does not back off and sees
 the full queue, so the floor holds Reno's queuing delay and the margins count only the delay a
@@ -97,6 +101,8 @@ since a ramp of 2 s lowers it by up to 0.2 in a 5 s phase.
 | Step (`step,*`) | before and after the drop | as steady state | as steady state |
 | | reduced capacity | p95 <= floor + 250 ms | p95 <= floor + 550 ms |
 | | restored capacity | recovery <= 2 s and util >= 0.7 | recovery <= 5 s and util >= 0.6 |
+| Drop (`drop*`) | before the drop | as steady state | as steady state |
+| | after the drop | util >= 0.8 and p95 <= floor + 250 ms | util >= 0.7 and p95 <= floor + 550 ms |
 | Step up (`step-up,*`) | before the rise | as steady state | as steady state |
 | | after the rise | as restored capacity | as restored capacity |
 | Staircase | each step | util >= 0.8 and p95 <= floor + 250 ms | util >= 0.6 and p95 <= floor + 550 ms |
@@ -128,14 +134,14 @@ Each scenario has a one-line description in `scenario_test.go`, which the tests 
 |---|---|---|
 | `bdp=10,codel` | 10 s | CoDel AQM |
 | `60s,bdp=2`, `60s,bdp=10` | 60 s | Constant capacity, different buffer depths |
-| `120s,bdp=2,fb=20ms` | 120 s | Long run with a queue that may never drain, min RTT refresh, WebRTC only |
+| `120s,bdp=2`, also `fb=20ms` | 120 s | Long run with a queue that may never drain, min RTT refresh |
 | `60s,rtt=1ms,rate=1.25Mbps`, `60s,rtt=1ms,rate=10Mbps` | 60 s | Very short RTT |
 | `60s,rtt=1ms,rate=3Mbps` | 60 s | Very short RTT, large feedback batches at the default 100 ms (#36) |
-| `60s,rate=3Mbps,fb=50ms` | 60 s | 3 Mbit/s, 40 ms RTT, 100 ms queue, WebRTC feedback every 50 ms, Copa underuse, WebRTC only |
+| `60s,rate=3Mbps`, also `fb=50ms` | 60 s | 3 Mbit/s, 40 ms RTT, 100 ms queue, Copa underuse |
 | `step,bdp=1` | 15 s | Capacity halves from 5 to 10 s, stale capacity estimate after the rise |
 | `step-up,bdp=1` | 60 s | Capacity doubles from 0.625 to 1.25 Mbit/s at 40 s, stale capacity estimate |
-| `drop,queue=200ms,fb=50ms` | 80 s | Capacity drops from 1.25 Mbit/s to 320 kbit/s at 20 s, own standing queue, WebRTC only (#43) |
-| `drop=450kbps,queue=80ms,fb=50ms` | 80 s | Capacity drops from 1.25 Mbit/s to 450 kbit/s at 20 s, short own standing queue, WebRTC only (#43) |
+| `drop,queue=200ms`, also `fb=50ms` | 80 s | Capacity drops from 1.25 Mbit/s to 320 kbit/s at 20 s, own standing queue (#43) |
+| `drop=450kbps,queue=80ms`, also `fb=50ms` | 80 s | Capacity drops from 1.25 Mbit/s to 450 kbit/s at 20 s, short own standing queue (#43) |
 | `staircase,forwardOWD=50ms` and `100ms` | 100 s | RFC 8867 staircase, 300 ms queue |
 | `reno-20s,bdp=1`, `reno-20s,bdp=10` | 20 s | QUIC Reno from 5 to 15 s, recovery after it leaves (#37) |
 | `reno-60s,bdp=2`, `reno-60s,bdp=10` | 60 s | QUIC Reno from 20 to 40 s, starvation (#32) |

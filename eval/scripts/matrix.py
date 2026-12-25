@@ -86,6 +86,8 @@ def load(paths):
 
 
 def cell(runs, metrics, stat):
+    if not runs:
+        return "-"
     out = []
     for m in metrics:
         fmt = FORMATS.get(m, "{:.2f}")
