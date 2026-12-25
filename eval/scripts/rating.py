@@ -2,11 +2,14 @@
 
 Each run is rated per phase, the cell gets the median rating of its runs.
 Delay limits are margins over the delay floor, the median p95 of the oracle
-profile in the same scenario phase.
+profile in the same scenario phase. Feedback interval variants without oracle
+runs use the floor of their base scenario.
 """
 
 import math
+import re
 import statistics
+import sys
 
 FAIL, MARGINAL, PASS = 0, 1, 2
 NAMES = ["fail", "marginal", "pass"]
@@ -23,10 +26,15 @@ RECOVERY = (2, 5)
 
 
 def scenario_type(scenario):
-    for t in ("step-up", "step", "staircase", "reno", "loss"):
+    for t in ("step-up", "step", "drop", "staircase", "reno", "loss"):
         if scenario.startswith(t):
             return t
     return "steady"
+
+
+def base_scenario(scenario):
+    """Scenario name without the feedback interval of a variant."""
+    return re.sub(r",fb=[^,]+$", "", scenario)
 
 
 def encoder_max(scenario):
@@ -75,6 +83,8 @@ def rate_run(scenario, index, v, floor, rose=False):
         if index == 2:
             return grade(recovered)
         return grade(steady)
+    if t == "drop":
+        return grade([steady[0], delay(TRANSITION)] if index == 1 else steady)
     if t == "staircase":
         checks = [(u >= 0.8, u >= 0.6), delay(TRANSITION)]
         return grade(checks + recovered[:1] if rose else checks)
@@ -101,9 +111,17 @@ class Rater:
                 self.floors[(s, ph)] = statistics.median(r["p95"] for r in runs)
             if runs:
                 self.usable[(s, ph)] = min(runs[0]["cap"], encoder_max(s))
+        missing = list(dict.fromkeys(s for s, ph in rows if self.measured_floor(s, ph) is None))
+        if missing:
+            print(f"warning: no oracle runs, delay floor is the one-way delay + {FLOOR_FALLBACK} ms for: "
+                  + " ".join(missing), file=sys.stderr)
+
+    def measured_floor(self, scenario, phase):
+        """Floor from the oracle runs, or None without any."""
+        return self.floors.get((scenario, phase), self.floors.get((base_scenario(scenario), phase)))
 
     def floor(self, scenario, phase):
-        f = self.floors.get((scenario, phase))
+        f = self.measured_floor(scenario, phase)
         return f if f is not None else base_owd(scenario) + FLOOR_FALLBACK
 
     def cell(self, scenario, phase, runs):

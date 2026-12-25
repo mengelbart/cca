@@ -48,9 +48,6 @@ func testRoQ(t *testing.T, quicConfig func(*quic.Config)) {
 	for _, v := range variants {
 		t.Run(v.name, func(t *testing.T) {
 			for _, tc := range mediaScenarios() {
-				if tc.feedbackInterval > 0 {
-					continue
-				}
 				t.Run(tc.name, func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
 						n := netsim.NewNet(tc.forward(), tc.backward())

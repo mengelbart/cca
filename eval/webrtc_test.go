@@ -42,7 +42,8 @@ var webrtcProfiles = []profile{
 	{name: "oracle", fb: webrtc.FeedbackTWCC, oracle: true},
 }
 
-// TestWebRTC runs every profile over every media scenario. Select subsets with
+// TestWebRTC runs every profile over every media scenario and its feedback
+// interval variants, which the oracle skips. Select subsets with
 // -run, such as TestWebRTC/gcc-twcc/reno. NETSIM_FB_INTERVAL sets the
 // receiver's feedback interval, such as 20ms, NETSIM_SEED seeds the encoder.
 // NETSIM_RATE_SMOOTHING overrides the cca/pion target rate EWMA weight, the
@@ -62,9 +63,16 @@ func testWebRTC(t *testing.T, p profile) {
 		require.NoError(t, err)
 		envInterval = d
 	}
-	for _, tc := range mediaScenarios() {
+	scenarios := mediaScenarios()
+	if !p.oracle {
+		scenarios = withFeedbackVariants(scenarios)
+	}
+	for _, tc := range scenarios {
 		interval := envInterval
 		if tc.feedbackInterval > 0 {
+			if tc.feedbackInterval == envInterval {
+				continue // same as the base scenario
+			}
 			interval = tc.feedbackInterval
 		}
 		t.Run(tc.name, func(t *testing.T) {

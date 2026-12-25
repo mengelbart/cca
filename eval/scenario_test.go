@@ -33,8 +33,10 @@ type scenario struct {
 	cross *crossTraffic
 	// encoderOptions override the default media generator settings.
 	encoderOptions []syncodec.Option
-	// feedbackInterval sets the WebRTC receiver's feedback interval over
-	// $NETSIM_FB_INTERVAL. RoQ skips scenarios that set it.
+	// feedbackIntervals adds a variant per WebRTC receiver feedback interval,
+	// see withFeedbackVariants.
+	feedbackIntervals []time.Duration
+	// feedbackInterval overrides $NETSIM_FB_INTERVAL in a variant.
 	feedbackInterval time.Duration
 }
 
@@ -44,6 +46,7 @@ type crossTraffic struct {
 	duration time.Duration
 }
 
+// mediaScenarios returns the scenarios that every profile runs.
 func mediaScenarios() []scenario {
 	bw := float64(1_250_000) // bit/s
 	owd := 20 * time.Millisecond
@@ -186,13 +189,13 @@ func mediaScenarios() []scenario {
 			cross:    &crossTraffic{start: 20 * time.Second, duration: 20 * time.Second},
 		},
 		{
-			name:             "120s,bdp=2,fb=20ms",
-			desc:             "1.25 Mbit/s, 40 ms RTT, drop-tail queue of 2 BDP (80 ms), WebRTC feedback every 20 ms, WebRTC only",
-			forward:          pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
-			backward:         pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
-			duration:         120 * time.Second,
-			link:             constant,
-			feedbackInterval: 20 * time.Millisecond,
+			name:              "120s,bdp=2",
+			desc:              "1.25 Mbit/s, 40 ms RTT, drop-tail queue of 2 BDP (80 ms)",
+			forward:           pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
+			backward:          pathFactoryFunc(owd, bw, 5000, 2*bdp, false),
+			duration:          120 * time.Second,
+			link:              constant,
+			feedbackIntervals: []time.Duration{20 * time.Millisecond},
 		},
 		{
 			name:     "step-up,bdp=1",
@@ -203,32 +206,32 @@ func mediaScenarios() []scenario {
 			link:     append([]ratelimit.Step{{Bitrate: bw / 2}}, stepUp...),
 		},
 		{
-			name:             "drop,queue=200ms,fb=50ms",
-			desc:             "Capacity drops from 1.25 Mbit/s to 320 kbit/s at 20 s, 40 ms RTT, drop-tail queue of 8 kB (200 ms after the drop), WebRTC feedback every 50 ms, WebRTC only",
-			forward:          steppedPathFactory(owd, bw, 5000, 8_000, drop),
-			backward:         pathFactoryFunc(owd, bw, 5000, bdp, false),
-			duration:         80 * time.Second,
-			link:             append([]ratelimit.Step{{Bitrate: bw}}, drop...),
-			feedbackInterval: 50 * time.Millisecond,
+			name:              "drop,queue=200ms",
+			desc:              "Capacity drops from 1.25 Mbit/s to 320 kbit/s at 20 s, 40 ms RTT, drop-tail queue of 8 kB (200 ms after the drop)",
+			forward:           steppedPathFactory(owd, bw, 5000, 8_000, drop),
+			backward:          pathFactoryFunc(owd, bw, 5000, bdp, false),
+			duration:          80 * time.Second,
+			link:              append([]ratelimit.Step{{Bitrate: bw}}, drop...),
+			feedbackIntervals: []time.Duration{50 * time.Millisecond},
 		},
 		{
-			name:             "drop=450kbps,queue=80ms,fb=50ms",
-			desc:             "Capacity drops from 1.25 Mbit/s to 450 kbit/s at 20 s, 40 ms RTT, drop-tail queue of 4.5 kB (80 ms after the drop), WebRTC feedback every 50 ms, WebRTC only",
-			forward:          steppedPathFactory(owd, bw, 5000, 4_500, smallDrop),
-			backward:         pathFactoryFunc(owd, bw, 5000, bdp, false),
-			duration:         80 * time.Second,
-			link:             append([]ratelimit.Step{{Bitrate: bw}}, smallDrop...),
-			feedbackInterval: 50 * time.Millisecond,
+			name:              "drop=450kbps,queue=80ms",
+			desc:              "Capacity drops from 1.25 Mbit/s to 450 kbit/s at 20 s, 40 ms RTT, drop-tail queue of 4.5 kB (80 ms after the drop)",
+			forward:           steppedPathFactory(owd, bw, 5000, 4_500, smallDrop),
+			backward:          pathFactoryFunc(owd, bw, 5000, bdp, false),
+			duration:          80 * time.Second,
+			link:              append([]ratelimit.Step{{Bitrate: bw}}, smallDrop...),
+			feedbackIntervals: []time.Duration{50 * time.Millisecond},
 		},
 		{
-			name:             "60s,rate=3Mbps,fb=50ms",
-			desc:             "3 Mbit/s, 40 ms RTT, drop-tail queue of 37.5 kB (100 ms), encoder up to 15 Mbit/s, WebRTC feedback every 50 ms, WebRTC only",
-			forward:          pathFactoryFunc(owd, 3_000_000, 5000, 37_500, false),
-			backward:         pathFactoryFunc(owd, 3_000_000, 5000, 37_500, false),
-			duration:         60 * time.Second,
-			link:             []ratelimit.Step{{Bitrate: 3_000_000}},
-			encoderOptions:   []syncodec.Option{syncodec.WithRateRange(150_000, 15_000_000)},
-			feedbackInterval: 50 * time.Millisecond,
+			name:              "60s,rate=3Mbps",
+			desc:              "3 Mbit/s, 40 ms RTT, drop-tail queue of 37.5 kB (100 ms), encoder up to 15 Mbit/s",
+			forward:           pathFactoryFunc(owd, 3_000_000, 5000, 37_500, false),
+			backward:          pathFactoryFunc(owd, 3_000_000, 5000, 37_500, false),
+			duration:          60 * time.Second,
+			link:              []ratelimit.Step{{Bitrate: 3_000_000}},
+			encoderOptions:    []syncodec.Option{syncodec.WithRateRange(150_000, 15_000_000)},
+			feedbackIntervals: []time.Duration{50 * time.Millisecond},
 		},
 		{
 			name:           "60s,rtt=1ms,rate=3Mbps",
@@ -248,6 +251,23 @@ func mediaScenarios() []scenario {
 			link:     constant,
 		},
 	}
+}
+
+// withFeedbackVariants returns scenarios with each one followed by its feedback
+// interval variants, named <scenario>,fb=<interval>.
+func withFeedbackVariants(scenarios []scenario) []scenario {
+	var out []scenario
+	for _, s := range scenarios {
+		out = append(out, s)
+		for _, d := range s.feedbackIntervals {
+			v := s
+			v.name = fmt.Sprintf("%s,fb=%v", s.name, d)
+			v.desc = fmt.Sprintf("%s, WebRTC feedback every %d ms", s.desc, d.Milliseconds())
+			v.feedbackInterval = d
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // startCrossTraffic starts the cross traffic of s on n, if any. The returned
