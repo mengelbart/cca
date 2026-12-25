@@ -2,7 +2,6 @@ package eval
 
 import (
 	"net/netip"
-	"os"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -24,11 +23,9 @@ var roqControllers = []string{"copa", "gcc", "reno"}
 
 // TestRoQ runs every controller and RoQ mode over every media scenario.
 // Select subsets with -run, such as TestRoQ/cc=copa/datagram/reno-20s.
-// NETSIM_SEED seeds the encoder.
+// NETSIM_SEED seeds the encoder. QLOGDIR enables qlogs, a full run writes
+// several GB.
 func TestRoQ(t *testing.T) {
-	if os.Getenv("QLOGDIR") == "" {
-		t.Setenv("QLOGDIR", t.TempDir())
-	}
 	for _, cc := range roqControllers {
 		t.Run("cc="+cc, func(t *testing.T) {
 			testRoQ(t, func(c *quic.Config) { c.CongestionControl = cc })
