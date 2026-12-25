@@ -22,6 +22,9 @@ Runs are not deterministic. WebRTC runs with constant capacity repeat per seed, 
 changes, cross traffic and QUIC make results vary between runs of the same seed. Compare
 results as ranges or medians over several runs.
 
+RoQ runs write qlogs only if `QLOGDIR` is set. No script reads them, and a full `TestRoQ` run
+writes several GB, so point it at a directory on disk.
+
 `scripts/suite.sh` runs all profiles and scenarios at the current commit and builds the matrix
 from that run, so each matrix records the state of the implementation at that commit. Its
 outputs are named `suite-<commit>`, or `suite-dirty-<commit>` with uncommitted changes, and
